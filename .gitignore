@@ -1,4 +1,5 @@
 /target
 /test/*.koopa
+/test/*.riscv
 
 *.DS_Store

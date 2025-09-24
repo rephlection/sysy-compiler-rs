@@ -1,8 +1,10 @@
 use koopa::back::KoopaGenerator;
 use std::env::args;
 use std::fs;
+use std::io::Write;
 use thiserror;
 
+pub mod backend;
 pub mod frontend;
 
 #[derive(thiserror::Error, Debug)]
@@ -14,10 +16,12 @@ pub enum Error {
   Other(String),
 }
 pub type Result<T> = std::result::Result<T, Error>;
+// pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(PartialEq)]
 enum Mode {
   Koopa,
+  Riscv,
   Debug,
 }
 
@@ -28,6 +32,7 @@ fn main() -> Result<()> {
   let mode = args.next().unwrap();
   let mode = match mode.as_str() {
     "-koopa" => Mode::Koopa,
+    "-riscv" => Mode::Riscv,
     "-debug" => Mode::Debug,
     _ => return Err(Error::Other(format!("Invalid mode"))),
   };
@@ -55,8 +60,19 @@ fn main() -> Result<()> {
       .to_string();
     println!("{}", text_form_ir);
     // fs::write(output, text_form_ir)?;
+
+    let code = backend::codegen::generate_riscv(&koopa_ir)?;
+    for line in code {
+      println!("{}", line);
+    }
   } else if mode == Mode::Koopa {
     KoopaGenerator::from_path(&output)?.generate_on(&koopa_ir)?;
+  } else if mode == Mode::Riscv {
+    let code = backend::codegen::generate_riscv(&koopa_ir)?;
+    let mut output = fs::File::create(output)?;
+    for line in code {
+      writeln!(output, "{}", line)?;
+    }
   }
 
   Ok(())
