@@ -4,14 +4,6 @@ use super::ast;
 grammar;
 
 /// `match` and `extern` are mutual exclusive
-// match {
-//   r"\s*" => { }, // The default whitespace skipping is disabled if an `ignore pattern` is specified
-//   r"//[^\n\r]*[\n\r]*" => { }, // Skip `// comments`
-//   r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/" => { },  // Skip `/* comments */`
-// } else {
-//   _
-// }
-
 extern {
   type Location = usize;
   type Error = LexicalError;
@@ -35,6 +27,7 @@ extern {
     "-" => Token::OperatorSub,
     "*" => Token::OperatorMul,
     "/" => Token::OperatorDiv,
+    "!" => Token::OperatorLogiNot,
   }
 }
 
@@ -57,7 +50,26 @@ Block: ast::Block = {
 }
 
 Stmt: ast::Stmt = {
-  "return" <num: Number> ";" => ast::Stmt { <> }
+  "return" <const_exp: ConstExp> ";" => ast::Stmt { <> }
+}
+
+ConstExp: i32 = {
+  <const_unary_exp: ConstUnaryExp> => <>,
+}
+
+ConstUnaryExp: i32 = {
+  <const_primary_exp: ConstPrimaryExp> => <>,
+  "+" <const_unary_exp: ConstUnaryExp> => const_unary_exp,
+  "-" <const_unary_exp: ConstUnaryExp> => -const_unary_exp,
+  "!" <const_unary_exp: ConstUnaryExp> => {
+    // !const_unary_exp // This is Bitwise-NOT in Rust!
+    if const_unary_exp == 0 { 1 } else { 0 }
+  }
+}
+
+ConstPrimaryExp: i32 = {
+  "(" <const_exp: ConstExp> ")" => <>,
+  Number,
 }
 
 Number: i32 = {

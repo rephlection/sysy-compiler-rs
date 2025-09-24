@@ -44,7 +44,7 @@ impl KoopaGenerator for ast::FuncDef {
       .unwrap();
 
     // stmt as value
-    let ret_val = self.block.stmt.num;
+    let ret_val = self.block.stmt.const_exp;
     let ret_val = program
       .func_mut(func)
       .dfg_mut()

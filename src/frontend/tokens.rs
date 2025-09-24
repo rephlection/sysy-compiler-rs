@@ -65,6 +65,8 @@ pub enum Token {
   OperatorMul,
   #[token("/")]
   OperatorDiv,
+  #[token("!")]
+  OperatorLogiNot,
 }
 
 impl fmt::Display for Token {
