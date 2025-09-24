@@ -1,0 +1,71 @@
+use super::tokens::{Token, LexicalError};
+use super::ast;
+
+grammar;
+
+/// `match` and `extern` are mutual exclusive
+// match {
+//   r"\s*" => { }, // The default whitespace skipping is disabled if an `ignore pattern` is specified
+//   r"//[^\n\r]*[\n\r]*" => { }, // Skip `// comments`
+//   r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/" => { },  // Skip `/* comments */`
+// } else {
+//   _
+// }
+
+extern {
+  type Location = usize;
+  type Error = LexicalError;
+
+  enum Token {
+    "int" => Token::KeywordInt,
+    "return" => Token::KeywordReturn,
+    "IDENT" => Token::Identifier(<String>),
+    "DECIMAL" => Token::Decimal(<i32>),
+    "OCTAL" => Token::Octal(<i32>),
+    "HEX" => Token::Hex(<i32>),
+    "{" => Token::LCurly,
+    "}" => Token::RCurly,
+    "[" => Token::LBrack,
+    "]" => Token::RBrack,
+    "(" => Token::LParen,
+    ")" => Token::RParen,
+    "=" => Token::Assign,
+    ";" => Token::Semicolon,
+    "+" => Token::OperatorAdd,
+    "-" => Token::OperatorSub,
+    "*" => Token::OperatorMul,
+    "/" => Token::OperatorDiv,
+  }
+}
+
+pub CompUnit: ast::CompUnit = {
+  <func_def: FuncDef> => ast::CompUnit { <> }
+};
+
+FuncDef: ast::FuncDef = {
+  <func_type: FuncType> <ident: "IDENT"> "(" ")" <block: Block> => {
+    ast::FuncDef { <> }
+  }
+}
+
+FuncType: ast::FuncType = {
+  "int" => ast::FuncType::Int
+}
+
+Block: ast::Block = {
+  "{" <stmt: Stmt> "}" => ast::Block { <> }
+}
+
+Stmt: ast::Stmt = {
+  "return" <num: Number> ";" => ast::Stmt { <> }
+}
+
+Number: i32 = {
+  <num: IntConst> => <>
+}
+
+IntConst: i32 = {
+  <decimal: "DECIMAL"> => <>,
+  <octal: "OCTAL"> => <>,
+  <hex: "HEX"> => <>,
+}
