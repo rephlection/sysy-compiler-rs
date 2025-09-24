@@ -28,6 +28,7 @@ extern {
     "*" => Token::OperatorMul,
     "/" => Token::OperatorDiv,
     "!" => Token::OperatorLogiNot,
+    "%" => Token::OperatorMod,
   }
 }
 
@@ -54,7 +55,30 @@ Stmt: ast::Stmt = {
 }
 
 ConstExp: i32 = {
+  <const_add_exp: ConstAddExp> => <>,
+}
+
+ConstAddExp: i32 = {
+  <const_mul_exp: ConstMulExp> => <>,
+  <const_add_exp: ConstAddExp> "+" <const_mul_exp: ConstMulExp> => {
+    const_add_exp + const_mul_exp
+  },
+  <const_add_exp: ConstAddExp> "-" <const_mul_exp: ConstMulExp> => {
+    const_add_exp - const_mul_exp
+  },
+}
+
+ConstMulExp: i32 = {
   <const_unary_exp: ConstUnaryExp> => <>,
+  <const_mul_exp: ConstMulExp> "*" <const_unary_exp: ConstUnaryExp> => {
+    const_mul_exp * const_unary_exp
+  },
+  <const_mul_exp: ConstMulExp> "/" <const_unary_exp: ConstUnaryExp> => {
+    const_mul_exp / const_unary_exp
+  },
+  <const_mul_exp: ConstMulExp> "%" <const_unary_exp: ConstUnaryExp> => {
+    const_mul_exp % const_unary_exp
+  },
 }
 
 ConstUnaryExp: i32 = {
