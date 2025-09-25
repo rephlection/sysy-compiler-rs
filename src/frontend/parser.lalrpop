@@ -40,32 +40,39 @@ extern {
   }
 }
 
+/// CompUnit    ::= FuncDef;
 pub CompUnit: ast::CompUnit = {
   <func_def: FuncDef> => ast::CompUnit { <> }
 };
 
+/// FuncDef     ::= FuncType IDENT "(" ")" Block;
 FuncDef: ast::FuncDef = {
   <func_type: FuncType> <ident: "IDENT"> "(" ")" <block: Block> => {
     ast::FuncDef { <> }
   }
 }
 
+/// FuncType    ::= "int";
 FuncType: ast::FuncType = {
   "int" => ast::FuncType::Int
 }
 
+/// Block       ::= "{" Stmt "}";
 Block: ast::Block = {
   "{" <stmt: Stmt> "}" => ast::Block { <> }
 }
 
+/// Stmt        ::= "return" Exp ";";
 Stmt: ast::Stmt = {
   "return" <const_exp: ConstExp> ";" => ast::Stmt { <> }
 }
 
+/// Exp         ::= LOrExp;
 ConstExp: i32 = {
   <const_l_or_exp: ConstLOrExp> => <>,
 }
 
+/// LOrExp      ::= LAndExp | LOrExp "||" LAndExp;
 ConstLOrExp: i32 = {
   <const_l_and_exp: ConstLAndExp> => <>,
   <const_l_or_exp: ConstLOrExp> "||" <const_l_and_exp: ConstLAndExp> => {
@@ -73,6 +80,7 @@ ConstLOrExp: i32 = {
   },
 }
 
+/// LAndExp     ::= EqExp | LAndExp "&&" EqExp;
 ConstLAndExp: i32 = {
   <const_eq_exp: ConstEqExp> => <>,
   <const_l_and_exp: ConstLAndExp> "&&" <const_eq_exp: ConstEqExp> => {
@@ -80,6 +88,7 @@ ConstLAndExp: i32 = {
   }
 }
 
+/// EqExp       ::= RelExp | EqExp ("==" | "!=") RelExp;
 ConstEqExp: i32 = {
   <const_rel_exp: ConstRelExp> => <>,
   <const_eq_exp: ConstEqExp> "==" <const_rel_exp: ConstRelExp> => {
@@ -90,6 +99,7 @@ ConstEqExp: i32 = {
   },
 }
 
+/// RelExp      ::= AddExp | RelExp ("<" | ">" | "<=" | ">=") AddExp;
 ConstRelExp: i32 = {
   <const_add_exp: ConstAddExp> => <>,
   <const_rel_exp: ConstRelExp> "<" <const_add_exp: ConstAddExp> => {
@@ -106,6 +116,7 @@ ConstRelExp: i32 = {
   },
 }
 
+/// AddExp      ::= MulExp | AddExp ("+" | "-") MulExp;
 ConstAddExp: i32 = {
   <const_mul_exp: ConstMulExp> => <>,
   <const_add_exp: ConstAddExp> "+" <const_mul_exp: ConstMulExp> => {
@@ -116,6 +127,7 @@ ConstAddExp: i32 = {
   },
 }
 
+/// MulExp      ::= UnaryExp | MulExp ("*" | "/" | "%") UnaryExp;
 ConstMulExp: i32 = {
   <const_unary_exp: ConstUnaryExp> => <>,
   <const_mul_exp: ConstMulExp> "*" <const_unary_exp: ConstUnaryExp> => {
@@ -129,6 +141,8 @@ ConstMulExp: i32 = {
   },
 }
 
+/// UnaryExp    ::= PrimaryExp | UnaryOp UnaryExp;
+/// UnaryOp     ::= "+" | "-" | "!";
 ConstUnaryExp: i32 = {
   <const_primary_exp: ConstPrimaryExp> => <>,
   "+" <const_unary_exp: ConstUnaryExp> => const_unary_exp,
@@ -139,11 +153,13 @@ ConstUnaryExp: i32 = {
   }
 }
 
+/// PrimaryExp  ::= "(" Exp ")" | Number;
 ConstPrimaryExp: i32 = {
   "(" <const_exp: ConstExp> ")" => <>,
   Number,
 }
 
+/// Number      ::= INT_CONST;
 Number: i32 = {
   <num: IntConst> => <>
 }
