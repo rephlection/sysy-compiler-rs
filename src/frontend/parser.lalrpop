@@ -29,6 +29,14 @@ extern {
     "/" => Token::OperatorDiv,
     "!" => Token::OperatorLogiNot,
     "%" => Token::OperatorMod,
+    "||" => Token::OperatorLogiOr,
+    "&&" => Token::OperatorLogiAnd,
+    "==" => Token::OperatorEq,
+    "!=" => Token::OperatorNeq,
+    "<" => Token::OperatorLe,
+    ">" => Token::OperatorGe,
+    "<=" => Token::OperatorLeq,
+    ">=" => Token::OperatorGeq,
   }
 }
 
@@ -55,7 +63,47 @@ Stmt: ast::Stmt = {
 }
 
 ConstExp: i32 = {
+  <const_l_or_exp: ConstLOrExp> => <>,
+}
+
+ConstLOrExp: i32 = {
+  <const_l_and_exp: ConstLAndExp> => <>,
+  <const_l_or_exp: ConstLOrExp> "||" <const_l_and_exp: ConstLAndExp> => {
+    if const_l_or_exp != 0 || const_l_and_exp != 0 { 1 } else { 0 }
+  },
+}
+
+ConstLAndExp: i32 = {
+  <const_eq_exp: ConstEqExp> => <>,
+  <const_l_and_exp: ConstLAndExp> "&&" <const_eq_exp: ConstEqExp> => {
+    if const_l_and_exp != 0 && const_eq_exp != 0 { 1 } else { 0 }
+  }
+}
+
+ConstEqExp: i32 = {
+  <const_rel_exp: ConstRelExp> => <>,
+  <const_eq_exp: ConstEqExp> "==" <const_rel_exp: ConstRelExp> => {
+    if const_eq_exp == const_rel_exp { 1 } else { 0 }
+  },
+  <const_eq_exp: ConstEqExp> "!=" <const_rel_exp: ConstRelExp> => {
+    if const_eq_exp != const_rel_exp { 1 } else { 0 }
+  },
+}
+
+ConstRelExp: i32 = {
   <const_add_exp: ConstAddExp> => <>,
+  <const_rel_exp: ConstRelExp> "<" <const_add_exp: ConstAddExp> => {
+    if const_rel_exp < const_add_exp { 1 } else { 0 }
+  },
+  <const_rel_exp: ConstRelExp> ">" <const_add_exp: ConstAddExp> => {
+    if const_rel_exp > const_add_exp { 1 } else { 0 }
+  },
+  <const_rel_exp: ConstRelExp> "<=" <const_add_exp: ConstAddExp> => {
+    if const_rel_exp <= const_add_exp { 1 } else { 0 }
+  },
+  <const_rel_exp: ConstRelExp> ">=" <const_add_exp: ConstAddExp> => {
+    if const_rel_exp >= const_add_exp { 1 } else { 0 }
+  },
 }
 
 ConstAddExp: i32 = {

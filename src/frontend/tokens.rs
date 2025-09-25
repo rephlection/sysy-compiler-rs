@@ -69,6 +69,22 @@ pub enum Token {
   OperatorLogiNot,
   #[token("%")]
   OperatorMod,
+  #[token("||")]
+  OperatorLogiOr,
+  #[token("&&")]
+  OperatorLogiAnd,
+  #[token("==")]
+  OperatorEq,
+  #[token("!=")]
+  OperatorNeq,
+  #[token("<")]
+  OperatorLe,
+  #[token(">")]
+  OperatorGe,
+  #[token("<=")]
+  OperatorLeq,
+  #[token(">=")]
+  OperatorGeq,
 }
 
 impl fmt::Display for Token {
