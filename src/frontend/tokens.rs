@@ -27,6 +27,8 @@ pub enum Token {
   KeywordInt,
   #[token("return")]
   KeywordReturn,
+  #[token("const")]
+  KeywordConst,
 
   #[regex("[_a-zA-Z][_0-9a-zA-Z]*", |lex| lex.slice().to_string())]
   Identifier(String),
@@ -56,6 +58,8 @@ pub enum Token {
   Assign,
   #[token(";")]
   Semicolon,
+  #[token(",")]
+  Comma,
 
   #[token("+")]
   OperatorAdd,
@@ -78,9 +82,9 @@ pub enum Token {
   #[token("!=")]
   OperatorNeq,
   #[token("<")]
-  OperatorLe,
+  OperatorLt,
   #[token(">")]
-  OperatorGe,
+  OperatorGt,
   #[token("<=")]
   OperatorLeq,
   #[token(">=")]
