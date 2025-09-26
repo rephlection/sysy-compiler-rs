@@ -2,4 +2,6 @@
 /test/*.koopa
 /test/*.riscv
 
+/core
+
 *.DS_Store
