@@ -70,9 +70,10 @@ BlockItem: ast::BlockItem = {
   <stmt: Stmt> => ast::BlockItem::Stmt(<>),
 }
 
-/// Decl          ::= ConstDecl;
+/// Decl          ::= ConstDecl | VarDecl;
 Decl: ast::Decl = {
-  <const_decl: ConstDecl> => ast::Decl { <> },
+  <const_decl: ConstDecl> => ast::Decl::ConstDecl(<>),
+  <var_decl: VarDecl> => ast::Decl::VarDecl(<>),
 }
 
 /// ConstDecl     ::= "const" BType ConstDef {"," ConstDef} ";";
@@ -96,9 +97,36 @@ ConstInitVal: ast::Value = {
   <const_exp: ConstExp> => <>,
 }
 
-/// Stmt        ::= "return" Exp ";";
+/// VarDecl       ::= BType VarDef {"," VarDef} ";";
+VarDecl: ast::VarDecl = {
+  <b_type: BType> <var_defs: VarDefs> ";" => ast::VarDecl { <> },
+}
+
+/// VarDef        ::= IDENT | IDENT "=" InitVal;
+VarDefs: Vec<ast::VarDef> = Comma<VarDef>;
+VarDef: ast::VarDef = {
+  <ident: "IDENT"> <init_val: ("=" <InitVal>)?> => match init_val {
+    None => ast::VarDef {
+      ident: ident,
+      init_val: None,
+    },
+    Some(init_val) => ast::VarDef {
+      ident: ident,
+      init_val: Some(init_val),
+    },
+  }
+}
+
+/// InitVal       ::= Exp;
+InitVal: ast::Value = {
+  <exp: Exp> => <>,
+}
+
+/// Stmt          ::= LVal "=" Exp ";"
+///                 | "return" Exp ";";
 Stmt: ast::Stmt = {
-  "return" <exp: Exp> ";" => ast::Stmt { <> }
+  <l_val: LVal> "=" <exp: Exp> ";" => ast::Stmt::AssignStmt { <> },
+  "return" <exp: Exp> ";" => ast::Stmt::ReturnStmt { <> },  
 }
 
 /// ConstExp    ::= Exp;
@@ -324,19 +352,13 @@ UnaryExp: ast::Value = {
 /// PrimaryExp    ::= "(" Exp ")" | LVal | Number;
 PrimaryExp: ast::Value = {
   "(" <exp: Exp> ")" => <>,
-  LVal,
-  <num: Number> => {
-    ast::Value::ConstExp(<>)
-  }
+  <l_val: LVal> => ast::Value::LVal(<>),
+  <num: Number> => ast::Value::ConstExp(<>),
 }
 
 /// LVal          ::= IDENT;
-LVal: ast::Value = {
-  <ident: "IDENT"> => {
-    ast::Value::LVal {
-      ident: ident
-    }
-  },
+LVal: ast::LVal = {
+  <ident: "IDENT"> => ast::LVal { <> },
 }
 
 /// Number      ::= INT_CONST;

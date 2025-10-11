@@ -27,8 +27,9 @@ pub enum BlockItem {
 }
 
 #[derive(Debug)]
-pub struct Decl {
-  pub const_decl: ConstDecl,
+pub enum Decl {
+  ConstDecl(ConstDecl),
+  VarDecl(VarDecl),
 }
 
 #[derive(Debug)]
@@ -49,16 +50,27 @@ pub struct ConstDef {
 }
 
 #[derive(Debug)]
-pub struct Stmt {
-  pub exp: Value,
+pub struct VarDecl {
+  pub b_type: BType,
+  pub var_defs: Vec<VarDef>,
+}
+
+#[derive(Debug)]
+pub struct VarDef {
+  pub ident: String,
+  pub init_val: Option<Value>,
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+  ReturnStmt { exp: Value },
+  AssignStmt { l_val: LVal, exp: Value },
 }
 
 #[derive(Debug)]
 pub enum Value {
   ConstExp(i32),
-  LVal {
-    ident: String,
-  },
+  LVal(LVal),
   BinaryExp {
     operand_left: Box<Value>,
     operand_right: Box<Value>,
@@ -68,6 +80,11 @@ pub enum Value {
     operand: Box<Value>,
     operator: UnaryOperator,
   },
+}
+
+#[derive(Debug)]
+pub struct LVal {
+  pub ident: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,6 +102,33 @@ pub enum BinaryOperator {
   Mul,
   Div,
   Mod,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BinaryOpError {
+  LogiOr,
+  LogiAnd,
+}
+
+impl TryFrom<&BinaryOperator> for koopa::ir::BinaryOp {
+  type Error = BinaryOpError;
+  fn try_from(op: &BinaryOperator) -> Result<Self, Self::Error> {
+    match op {
+      BinaryOperator::LogiOr => Err(BinaryOpError::LogiOr),
+      BinaryOperator::LogiAnd => Err(BinaryOpError::LogiAnd),
+      BinaryOperator::Eq => Ok(Self::Eq),
+      BinaryOperator::Neq => Ok(Self::NotEq),
+      BinaryOperator::Lt => Ok(Self::Lt),
+      BinaryOperator::Gt => Ok(Self::Gt),
+      BinaryOperator::Leq => Ok(Self::Le),
+      BinaryOperator::Geq => Ok(Self::Ge),
+      BinaryOperator::Add => Ok(Self::Add),
+      BinaryOperator::Sub => Ok(Self::Sub),
+      BinaryOperator::Mul => Ok(Self::Mul),
+      BinaryOperator::Div => Ok(Self::Div),
+      BinaryOperator::Mod => Ok(Self::Mod),
+    }
+  }
 }
 
 #[derive(Debug, PartialEq)]
