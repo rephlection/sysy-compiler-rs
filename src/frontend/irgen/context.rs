@@ -37,7 +37,8 @@ impl Context {
   }
 
   pub fn add_symbol(&mut self, ident: &str, symbol: Symbol) -> Result<()> {
-    self.sym_tabs
+    self
+      .sym_tabs
       .last_mut()
       .ok_or(Error::Other("SymTabs Empty".to_string()))?
       .insert(ident.to_string(), symbol);
@@ -47,7 +48,7 @@ impl Context {
   pub fn get_symbol(&mut self, ident: &str) -> Option<&Symbol> {
     for sym_tab in self.sym_tabs.iter_mut().rev() {
       if let Some(s) = sym_tab.get(ident) {
-        return Some(s)
+        return Some(s);
       }
     }
     None

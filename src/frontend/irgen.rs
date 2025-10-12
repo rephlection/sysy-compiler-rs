@@ -146,7 +146,8 @@ impl KoopaGenerator for ast::Stmt {
       ast::Stmt::AssignStmt { l_val, exp } => {
         let dest = ctx
           .get_symbol(&l_val.ident)
-          .ok_or(Error::Other("Unidentified symbol name".to_string()))?.clone();
+          .ok_or(Error::Other("Unidentified symbol name".to_string()))?
+          .clone();
         let dest = match dest {
           context::Symbol::Var(value) => value,
           context::Symbol::Const(_) => {
@@ -174,7 +175,7 @@ impl KoopaGenerator for ast::Stmt {
         if let Some(exp) = exp {
           exp.generate(ctx)?;
         }
-      },
+      }
       ast::Stmt::ReturnStmt { exp } => {
         let ret_val = match exp {
           Some(exp) => {
