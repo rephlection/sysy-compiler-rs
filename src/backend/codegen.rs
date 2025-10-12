@@ -35,7 +35,7 @@ impl RiscvGenerator for ir::Function {
     ctx.func_data = Some(func_data);
 
     let func_name: String = func_data.name().chars().skip(1).collect();
-    code.push(format!("\t.global {}", func_name));
+    code.push(format!("\t.globl {}", func_name));
 
     ctx.stack = HashMap::new();
     let mut stack_space = 0;
