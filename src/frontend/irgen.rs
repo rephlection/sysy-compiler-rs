@@ -29,7 +29,10 @@ impl KoopaGenerator for ast::CompUnit {
   type T = ();
 
   fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
-    self.func_def.generate(ctx)
+    ctx.enter_block();
+    self.func_def.generate(ctx)?;
+    ctx.exit_block();
+    Ok(())
   }
 }
 
@@ -143,7 +146,7 @@ impl KoopaGenerator for ast::Stmt {
       ast::Stmt::AssignStmt { l_val, exp } => {
         let dest = ctx
           .get_symbol(&l_val.ident)
-          .ok_or(Error::Other("Unidentified symbol name".to_string()))?;
+          .ok_or(Error::Other("Unidentified symbol name".to_string()))?.clone();
         let dest = match dest {
           context::Symbol::Var(value) => value,
           context::Symbol::Const(_) => {
@@ -167,15 +170,26 @@ impl KoopaGenerator for ast::Stmt {
           .push_key_back(store)
           .unwrap();
       }
+      ast::Stmt::ExpStmt { exp } => {
+        if let Some(exp) = exp {
+          exp.generate(ctx)?;
+        }
+      },
       ast::Stmt::ReturnStmt { exp } => {
-        let exp = match exp.generate(ctx)? {
-          ValueWrapper::Const(val) => ctx.dfg_mut().unwrap().new_value().integer(val),
-          ValueWrapper::IrValue(value) => value,
+        let ret_val = match exp {
+          Some(exp) => {
+            let exp = match exp.generate(ctx)? {
+              ValueWrapper::Const(val) => ctx.dfg_mut().unwrap().new_value().integer(val),
+              ValueWrapper::IrValue(value) => value,
+            };
+            Some(exp)
+          }
+          None => None,
         };
 
         let bb = ctx.basic_block.unwrap();
 
-        let ret = ctx.dfg_mut().unwrap().new_value().ret(Some(exp));
+        let ret = ctx.dfg_mut().unwrap().new_value().ret(ret_val);
         ctx
           .layout_mut()
           .unwrap()
@@ -184,7 +198,21 @@ impl KoopaGenerator for ast::Stmt {
           .push_key_back(ret)
           .unwrap();
       }
-    };
+      ast::Stmt::BlockStmt { block } => {
+        ctx.enter_block();
+        for block_item in &block.block_items {
+          match block_item {
+            ast::BlockItem::Decl(decl) => {
+              decl.generate(ctx)?;
+            }
+            ast::BlockItem::Stmt(stmt) => {
+              stmt.generate(ctx)?;
+            }
+          }
+        }
+        ctx.exit_block();
+      }
+    }
     Ok(())
   }
 }
@@ -199,6 +227,7 @@ impl KoopaGenerator for ast::Value {
         match ctx
           .get_symbol(&l_val.ident)
           .ok_or(Error::Other("".to_string()))?
+          .clone()
         {
           context::Symbol::Const(val) => ValueWrapper::Const(val),
           context::Symbol::Var(alloc) => {

@@ -122,11 +122,15 @@ InitVal: ast::Value = {
   <exp: Exp> => <>,
 }
 
-/// Stmt          ::= LVal "=" Exp ";"
-///                 | "return" Exp ";";
+/// Stmt ::= LVal "=" Exp ";"
+///        | [Exp] ";"
+///        | Block
+///        | "return" [Exp] ";";
 Stmt: ast::Stmt = {
   <l_val: LVal> "=" <exp: Exp> ";" => ast::Stmt::AssignStmt { <> },
-  "return" <exp: Exp> ";" => ast::Stmt::ReturnStmt { <> },  
+  <exp: Exp?> ";" => ast::Stmt::ExpStmt { <> },
+  <block: Block> => ast::Stmt::BlockStmt { <> },
+  "return" <exp: Exp?> ";" => ast::Stmt::ReturnStmt { <> },
 }
 
 /// ConstExp    ::= Exp;

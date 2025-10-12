@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use crate::Result;
+use crate::{Error, Result};
 use koopa::ir::{self, dfg::DataFlowGraph, layout::Layout};
 
 pub struct Context {
   pub program: ir::Program,
   pub function: Option<ir::Function>,
   pub basic_block: Option<ir::BasicBlock>,
-  pub sym_tab: HashMap<String, Symbol>,
+  pub sym_tabs: Vec<HashMap<String, Symbol>>,
 }
 
 impl Context {
@@ -16,8 +16,16 @@ impl Context {
       program: ir::Program::new(),
       function: None,
       basic_block: None,
-      sym_tab: HashMap::new(),
+      sym_tabs: vec![HashMap::new()],
     }
+  }
+
+  pub fn enter_block(&mut self) {
+    self.sym_tabs.push(HashMap::new());
+  }
+
+  pub fn exit_block(&mut self) {
+    self.sym_tabs.pop();
   }
 
   pub fn dfg_mut(&mut self) -> Option<&mut DataFlowGraph> {
@@ -29,12 +37,20 @@ impl Context {
   }
 
   pub fn add_symbol(&mut self, ident: &str, symbol: Symbol) -> Result<()> {
-    self.sym_tab.insert(ident.to_string(), symbol);
+    self.sym_tabs
+      .last_mut()
+      .ok_or(Error::Other("SymTabs Empty".to_string()))?
+      .insert(ident.to_string(), symbol);
     Ok(())
   }
 
-  pub fn get_symbol(&mut self, ident: &str) -> Option<Symbol> {
-    self.sym_tab.get(ident).cloned()
+  pub fn get_symbol(&mut self, ident: &str) -> Option<&Symbol> {
+    for sym_tab in self.sym_tabs.iter_mut().rev() {
+      if let Some(s) = sym_tab.get(ident) {
+        return Some(s)
+      }
+    }
+    None
   }
 }
 

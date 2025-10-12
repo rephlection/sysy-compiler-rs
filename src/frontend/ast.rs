@@ -63,8 +63,10 @@ pub struct VarDef {
 
 #[derive(Debug)]
 pub enum Stmt {
-  ReturnStmt { exp: Value },
   AssignStmt { l_val: LVal, exp: Value },
+  ExpStmt { exp: Option<Value> },
+  BlockStmt { block: Block },
+  ReturnStmt { exp: Option<Value> },
 }
 
 #[derive(Debug)]
