@@ -293,8 +293,10 @@ MulExp: ast::Value = {
     }
   },
   <mul_exp: MulExp> "/" <unary_exp: UnaryExp> => {
-    if let (ast::Value::ConstExp(mul_exp), ast::Value::ConstExp(unary_exp)) = (&mul_exp, &unary_exp) {
-      ast::Value::ConstExp(*mul_exp / *unary_exp)
+    if let (ast::Value::ConstExp(lhs), ast::Value::ConstExp(rhs)) = (&mul_exp, &unary_exp)
+      && *rhs != 0 // in case (1 || (1 / 0))
+    {
+      ast::Value::ConstExp(*lhs / *rhs)
     } else {
       ast::Value::BinaryExp {
         operand_left: Box::new(mul_exp),
