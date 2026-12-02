@@ -37,6 +37,18 @@ impl Context {
   }
 
   pub fn add_symbol(&mut self, ident: &str, symbol: Symbol) -> Result<()> {
+    if self
+      .sym_tabs
+      .last_mut()
+      .ok_or(Error::Other("SymTabs Empty".to_string()))?
+      .get(ident)
+      .is_some()
+    {
+      return Err(Error::Other(
+        "Multiple definition in same block".to_string(),
+      ));
+    }
+
     self
       .sym_tabs
       .last_mut()

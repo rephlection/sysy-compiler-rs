@@ -50,7 +50,7 @@ fn main() -> Result<()> {
     println!("{:#?}", ast);
   }
 
-  let koopa_ir = frontend::irgen::generate_koopa(&ast).unwrap();
+  let koopa_ir = frontend::irgen::generate_koopa(&ast)?;
 
   if mode == Mode::Debug {
     let mut text_form_generator = KoopaGenerator::new(Vec::new());
