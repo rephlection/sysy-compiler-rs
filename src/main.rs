@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     "-koopa" => Mode::Koopa,
     "-riscv" => Mode::Riscv,
     "-debug" => Mode::Debug,
-    _ => return Err(Error::Other(format!("Invalid mode"))),
+    _ => return Err(Error::Other("Invalid mode".to_string())),
   };
   let input = args.next().unwrap();
   args.next();
@@ -45,7 +45,7 @@ fn main() -> Result<()> {
   let lexer = frontend::lexer::Lexer::new(&input);
   let ast = frontend::parser::CompUnitParser::new()
     .parse(lexer)
-    .unwrap();
+    .map_err(|err| Error::Other(format!("parse error: {err}")))?;
   if mode == Mode::Debug {
     println!("{:#?}", ast);
   }

@@ -2,17 +2,14 @@ use logos::Logos;
 use std::fmt;
 use std::num::ParseIntError;
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, thiserror::Error)]
 pub enum LexicalError {
-  InvalidInteger(ParseIntError),
-  #[default]
-  InvalidToken,
-}
+  #[error("Invalid integer: {0}")]
+  InvalidInteger(#[from] ParseIntError),
 
-impl From<ParseIntError> for LexicalError {
-  fn from(err: ParseIntError) -> Self {
-    LexicalError::InvalidInteger(err)
-  }
+  #[default]
+  #[error("Invalid token: ")]
+  InvalidToken,
 }
 
 #[derive(Logos, Clone, Debug, PartialEq)]
@@ -33,13 +30,11 @@ pub enum Token {
   #[regex("[_a-zA-Z][_0-9a-zA-Z]*", |lex| lex.slice().to_string())]
   Identifier(String),
 
-  //   #[regex("[1-9][0-9]*", |lex| lex.slice().parse())]
-  //   Integer(i32),
-  #[regex("[1-9][0-9]*", |lex| i32::from_str_radix(lex.slice(), 10).unwrap())]
+  #[regex("[1-9][0-9]*", |lex| lex.slice().parse::<i32>())]
   Decimal(i32),
-  #[regex("0[0-7]*", |lex| i32::from_str_radix(lex.slice(), 8).unwrap())]
+  #[regex("0[0-7]*", |lex| i32::from_str_radix(lex.slice(), 8))]
   Octal(i32),
-  #[regex("0[xX][0-9a-fA-F]+", |lex| i32::from_str_radix(&lex.slice()[2..], 16).unwrap())]
+  #[regex("0[xX][0-9a-fA-F]+", |lex| i32::from_str_radix(&lex.slice()[2..], 16))]
   Hex(i32),
 
   #[token("{")]
