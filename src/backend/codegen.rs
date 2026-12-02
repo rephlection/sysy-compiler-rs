@@ -87,7 +87,7 @@ impl RiscvGenerator for ir::Function {
       }
     }
     stack_space = (stack_space + 15) & !15;
-    let addi_imm_max = 1 << 12;
+    let addi_imm_max = 1 << 11;
     let code = &mut ctx.code;
     if -stack_space >= addi_imm_max || -stack_space < -addi_imm_max {
       code.push(format!("\tli\tt0,\t{}", -stack_space));
