@@ -67,6 +67,10 @@ impl KoopaGenerator for ast::FuncDef {
     ctx.basic_block = Some(entry);
 
     for block_item in &self.block.block_items {
+      if ctx.basic_block.is_none() {
+        // return early
+        break;
+      }
       match block_item {
         ast::BlockItem::Decl(decl) => {
           decl.generate(ctx)?;
@@ -198,10 +202,17 @@ impl KoopaGenerator for ast::Stmt {
           .insts_mut()
           .push_key_back(ret)
           .unwrap();
+
+        // return early
+        ctx.basic_block = None;
       }
       ast::Stmt::BlockStmt { block } => {
         ctx.enter_block();
         for block_item in &block.block_items {
+          if ctx.basic_block.is_none() {
+            // return early
+            break;
+          }
           match block_item {
             ast::BlockItem::Decl(decl) => {
               decl.generate(ctx)?;
