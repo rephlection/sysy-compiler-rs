@@ -240,7 +240,7 @@ RelExp: ast::Value = {
   },
   <rel_exp: RelExp> ">=" <add_exp: AddExp> => {
     if let (ast::Value::ConstExp(rel_exp), ast::Value::ConstExp(add_exp)) = (&rel_exp, &add_exp) {
-      if *rel_exp >= *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }  
+      if *rel_exp >= *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
     } else {
       ast::Value::BinaryExp {
         operand_left: Box::new(rel_exp),
