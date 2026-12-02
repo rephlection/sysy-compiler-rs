@@ -115,6 +115,17 @@ impl RiscvGenerator for ir::Function {
   }
 }
 
+fn emit_stack_access(code: &mut Vec<String>, op: &str, reg: &str, offset: i32) {
+  let (base, offset) = if (-2048..=2047).contains(&offset) {
+    ("sp", offset)
+  } else {
+    code.push(format!("\tli\tt2,\t{offset}"));
+    code.push("\tadd\tt2,\tsp,\tt2".into());
+    ("t2", 0)
+  };
+  code.push(format!("\t{op}\t{reg},\t{offset}({base})"));
+}
+
 impl RiscvGenerator for ir::Value {
   fn generate(&self, ctx: &mut context::Context) -> Result<()> {
     let inst_data = ctx
@@ -142,46 +153,40 @@ impl RiscvGenerator for ir::Value {
       ValueKind::Alloc(_) => {}
       // ValueKind::GlobalAlloc(global_alloc) => todo!(),
       ValueKind::Load(load) => {
-        ctx.code.push(format!(
-          "\tlw\tt0,\t{}(sp)",
-          ctx
-            .stack
-            .get(&load.src())
-            .ok_or(Error::Other("Unallocated".to_string()))?
-        ));
-        ctx.code.push(format!(
-          "\tsw\tt0,\t{}(sp)",
-          ctx
-            .stack
-            .get(self)
-            .ok_or(Error::Other("Unallocated".to_string()))?
-        ));
+        let src = *ctx
+          .stack
+          .get(&load.src())
+          .ok_or(Error::Other("Unallocated".to_string()))?;
+        let dest = *ctx
+          .stack
+          .get(self)
+          .ok_or(Error::Other("Unallocated".to_string()))?;
+        emit_stack_access(&mut ctx.code, "lw", "t0", src);
+        emit_stack_access(&mut ctx.code, "sw", "t0", dest);
       }
       ValueKind::Store(store) => {
         match ctx.stack.get(&store.value()) {
-          Some(offset) => ctx.code.push(format!("\tlw\tt0,\t{}(sp)", offset)),
+          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t0", offset),
           None => store.value().generate(ctx)?,
         }
-        ctx.code.push(format!(
-          "\tsw\tt0,\t{}(sp)",
-          ctx
-            .stack
-            .get(&store.dest())
-            .ok_or(Error::Other("Unallocated".to_string()))?
-        ));
+        let dest = *ctx
+          .stack
+          .get(&store.dest())
+          .ok_or(Error::Other("Unallocated".to_string()))?;
+        emit_stack_access(&mut ctx.code, "sw", "t0", dest);
       }
       // ValueKind::GetPtr(get_ptr) => todo!(),
       // ValueKind::GetElemPtr(get_elem_ptr) => todo!(),
       ValueKind::Binary(binary) => {
         match ctx.stack.get(&binary.lhs()) {
-          Some(offset) => ctx.code.push(format!("\tlw\tt0,\t{}(sp)", offset)),
+          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t0", offset),
           None => binary.lhs().generate(ctx)?,
         }
 
         ctx.reg = 1;
 
         match ctx.stack.get(&binary.rhs()) {
-          Some(offset) => ctx.code.push(format!("\tlw\tt1,\t{}(sp)", offset)),
+          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t1", offset),
           None => binary.rhs().generate(ctx)?,
         }
 
@@ -309,13 +314,11 @@ impl RiscvGenerator for ir::Value {
           }
         }
 
-        ctx.code.push(format!(
-          "\tsw\tt0,\t{}(sp)",
-          ctx
-            .stack
-            .get(self)
-            .ok_or(Error::Other("Unallocated".to_string()))?
-        ));
+        let offset = *ctx
+          .stack
+          .get(self)
+          .ok_or(Error::Other("Unallocated".to_string()))?;
+        emit_stack_access(&mut ctx.code, "sw", "t0", offset);
       }
       // ValueKind::Branch(branch) => todo!(),
       // ValueKind::Jump(jump) => todo!(),
@@ -324,7 +327,7 @@ impl RiscvGenerator for ir::Value {
         if let Some(val) = ret.value() {
           ctx.is_return_val = true;
           match ctx.stack.get(&val) {
-            Some(offset) => ctx.code.push(format!("\tlw\ta0,\t{}(sp)", offset)),
+            Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "a0", offset),
             None => val.generate(ctx)?,
           }
           ctx.is_return_val = false
