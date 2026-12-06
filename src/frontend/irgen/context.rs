@@ -1,14 +1,37 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::{Error, Result};
-use koopa::ir::{self, dfg::DataFlowGraph, layout::Layout};
+use koopa::ir::{self, builder_traits::*, dfg::DataFlowGraph, layout::Layout};
 
+/// IR generation context for building a Koopa `Program`.
+///
+/// Method prefixes correspond directly to architectural layers:
+/// - `scope_*`: lexical scope stack (frontend only).
+/// - `symbol_*`: symbol table lookup/insertion (frontend only).
+/// - `func_*`: function lifecycle in `program`.
+/// - `dfg_*`: DFG-only creation (entities/constants, not placed into Layout).
+/// - `layout_*`: Layout-only placement (ordering BBs/instructions in CFG).
+/// - `inst_*`: high-level instruction emission (DFG create + Layout insert).
 pub struct Context {
   pub program: ir::Program,
-  pub function: Option<ir::Function>,
-  pub basic_block: Option<ir::BasicBlock>,
-  pub sym_tabs: Vec<HashMap<String, Symbol>>,
+  function: Option<ir::Function>,
+  /// Currently open basic block cursor. `None` means the current block has already
+  /// been terminated (`ret`/`br`/`jump`) and following statements are unreachable.
+  basic_block: Option<ir::BasicBlock>,
+  /// Stack of lexical scopes; index 0 is the global scope.
+  sym_tabs: Vec<HashMap<String, Symbol>>,
 }
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Symbol {
+  Const(i32),
+  Var(ir::Value),
+}
+
+// ============================================================================
+// Lifecycle, state & internal Koopa accessors
+// ============================================================================
 
 impl Context {
   pub fn new() -> Self {
@@ -20,46 +43,60 @@ impl Context {
     }
   }
 
-  pub fn enter_block(&mut self) {
+  /// Returns whether the current basic block is still open for emitting instructions.
+  pub fn bb_is_active(&self) -> bool {
+    self.basic_block.is_some()
+  }
+
+  fn dfg_mut(&mut self) -> &mut DataFlowGraph {
+    let func = self.function.expect("not in a function");
+    self.program.func_mut(func).dfg_mut()
+  }
+
+  fn layout_mut(&mut self) -> &mut Layout {
+    let func = self.function.expect("not in a function");
+    self.program.func_mut(func).layout_mut()
+  }
+}
+
+// ============================================================================
+// `scope_*`: lexical scope stack
+// ============================================================================
+
+impl Context {
+  pub fn scope_in(&mut self) {
     self.sym_tabs.push(HashMap::new());
   }
 
-  pub fn exit_block(&mut self) {
+  pub fn scope_out(&mut self) {
     self.sym_tabs.pop();
   }
+}
 
-  pub fn dfg_mut(&mut self) -> Option<&mut DataFlowGraph> {
-    Some(self.program.func_mut(self.function?).dfg_mut())
-  }
+// ============================================================================
+// `symbol_*`: lexical symbol table
+// ============================================================================
 
-  pub fn layout_mut(&mut self) -> Option<&mut Layout> {
-    Some(self.program.func_mut(self.function?).layout_mut())
-  }
-
-  pub fn add_symbol(&mut self, ident: &str, symbol: Symbol) -> Result<()> {
-    if self
+impl Context {
+  /// Registers a symbol in the innermost scope; errors on redefinition in the same scope.
+  pub fn symbol_add(&mut self, ident: &str, symbol: Symbol) -> Result<()> {
+    let tab = self
       .sym_tabs
       .last_mut()
-      .ok_or(Error::Other("SymTabs Empty".to_string()))?
-      .get(ident)
-      .is_some()
-    {
-      return Err(Error::Other(
-        "Multiple definition in same block".to_string(),
-      ));
+      .expect("symbol table stack is empty");
+    match tab.entry(ident.to_string()) {
+      Entry::Occupied(_) => Err(Error::DuplicateSymbol(ident.to_string())),
+      Entry::Vacant(e) => {
+        e.insert(symbol);
+        Ok(())
+      }
     }
-
-    self
-      .sym_tabs
-      .last_mut()
-      .ok_or(Error::Other("SymTabs Empty".to_string()))?
-      .insert(ident.to_string(), symbol);
-    Ok(())
   }
 
-  pub fn get_symbol(&mut self, ident: &str) -> Option<&Symbol> {
-    for sym_tab in self.sym_tabs.iter_mut().rev() {
-      if let Some(s) = sym_tab.get(ident) {
+  /// Looks up a symbol from innermost scope outward.
+  pub fn symbol_get(&self, ident: &str) -> Option<Symbol> {
+    for sym_tab in self.sym_tabs.iter().rev() {
+      if let Some(&s) = sym_tab.get(ident) {
         return Some(s);
       }
     }
@@ -67,8 +104,118 @@ impl Context {
   }
 }
 
-#[derive(PartialEq, Clone)]
-pub enum Symbol {
-  Const(i32),
-  Var(ir::Value),
+// ============================================================================
+// `func_*`: function lifecycle
+// ============================================================================
+
+impl Context {
+  /// Registers a new function in `program` and sets it as the active function.
+  pub fn func_enter(&mut self, name: &str, params: Vec<ir::Type>, ret_ty: ir::Type) -> ir::Function {
+    let func_data = ir::FunctionData::new(format!("@{name}"), params, ret_ty);
+    let func = self.program.new_func(func_data);
+    self.function = Some(func);
+    func
+  }
+
+  /// Leaves the current function, clearing both active function and basic block cursors.
+  pub fn func_exit(&mut self) {
+    self.function = None;
+    self.basic_block = None;
+  }
+}
+
+// ============================================================================
+// `dfg_*`: DFG-only creation (never modifies Layout)
+// ============================================================================
+
+impl Context {
+  /// Allocates a new basic block handle in DFG without placing it into Layout.
+  pub fn dfg_bb_create(&mut self, name: &str) -> ir::BasicBlock {
+    self.dfg_mut().new_bb().basic_block(Some(name.into()))
+  }
+
+  /// Creates an `i32` constant value in DFG (constants never enter Layout).
+  pub fn dfg_val_int(&mut self, val: i32) -> ir::Value {
+    self.dfg_mut().new_value().integer(val)
+  }
+}
+
+// ============================================================================
+// `layout_*`: Layout-only placement & active BB cursor
+// ============================================================================
+
+impl Context {
+  /// Appends `bb` to the function's Layout and sets it as the active basic block.
+  pub fn layout_bb_enter(&mut self, bb: ir::BasicBlock) {
+    self
+      .layout_mut()
+      .bbs_mut()
+      .push_key_back(bb)
+      .expect("duplicate basic block in layout");
+    self.basic_block = Some(bb);
+  }
+
+  /// Appends an already-created instruction to the end of the active basic block.
+  fn layout_inst_push(&mut self, inst: ir::Value) -> ir::Value {
+    let bb = self.basic_block.expect("no active basic block");
+    self
+      .layout_mut()
+      .bb_mut(bb)
+      .insts_mut()
+      .push_key_back(inst)
+      .expect("duplicate instruction in basic block");
+    inst
+  }
+
+  /// Appends a terminator instruction (`ret`/`br`/`jump`) and closes the active block.
+  fn layout_inst_terminate(&mut self, inst: ir::Value) {
+    self.layout_inst_push(inst);
+    self.basic_block = None;
+  }
+}
+
+// ============================================================================
+// `inst_*`: high-level instruction emission (DFG create + Layout insert)
+// ============================================================================
+
+impl Context {
+  /// Allocates a local stack slot at the front of `%entry` so it dominates every block
+  /// and is never re-executed inside loops.
+  pub fn inst_alloc(&mut self, ty: ir::Type, name: Option<String>) -> ir::Value {
+    let inst = self.dfg_mut().new_value().alloc(ty);
+    if let Some(name) = name {
+      self.dfg_mut().set_value_name(inst, Some(name));
+    }
+    let entry = self
+      .layout_mut()
+      .entry_bb()
+      .expect("function has no entry bb");
+    self
+      .layout_mut()
+      .bb_mut(entry)
+      .insts_mut()
+      .push_key_front(inst)
+      .expect("duplicate alloc in entry bb");
+    inst
+  }
+
+  pub fn inst_load(&mut self, src: ir::Value) -> ir::Value {
+    let inst = self.dfg_mut().new_value().load(src);
+    self.layout_inst_push(inst)
+  }
+
+  pub fn inst_store(&mut self, value: ir::Value, dest: ir::Value) {
+    let inst = self.dfg_mut().new_value().store(value, dest);
+    self.layout_inst_push(inst);
+  }
+
+  pub fn inst_binary(&mut self, op: ir::BinaryOp, lhs: ir::Value, rhs: ir::Value) -> ir::Value {
+    let inst = self.dfg_mut().new_value().binary(op, lhs, rhs);
+    self.layout_inst_push(inst)
+  }
+
+  pub fn inst_ret(&mut self, value: Option<ir::Value>) {
+    let inst = self.dfg_mut().new_value().ret(value);
+    self.layout_inst_terminate(inst);
+  }
 }

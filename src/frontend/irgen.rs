@@ -1,86 +1,74 @@
 use super::ast;
-use crate::{Error, Result, frontend::ast::BinaryOpError};
-use koopa::ir::{
-  self,
-  builder::{BasicBlockBuilder, LocalInstBuilder, ValueBuilder},
-  types::Type,
-};
+use crate::{Error, Result};
+use context::{Context, Symbol};
+use koopa::ir::{self, types::Type};
 
 pub mod context;
 
 pub fn generate_koopa(ast: &ast::CompUnit) -> Result<ir::Program> {
-  let mut ctx = context::Context::new();
+  let mut ctx = Context::new();
   ast.generate(&mut ctx)?;
   Ok(ctx.program)
-}
-
-pub enum ValueWrapper {
-  Const(i32),
-  IrValue(ir::Value),
 }
 
 trait KoopaGenerator {
   type T;
 
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T>;
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T>;
+}
+
+trait ConstEval {
+  fn eval(&self, ctx: &Context) -> Result<i32>;
 }
 
 impl KoopaGenerator for ast::CompUnit {
   type T = ();
 
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
-    ctx.enter_block();
-    self.func_def.generate(ctx)?;
-    ctx.exit_block();
-    Ok(())
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
+    self.func_def.generate(ctx)
   }
 }
 
 impl KoopaGenerator for ast::FuncDef {
   type T = ();
 
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
-    let program = &mut ctx.program;
-
-    // create function in program
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     let func_type = match self.func_type {
-      ast::FuncType::Int => ir::Type::get_i32(),
+      ast::FuncType::Int => Type::get_i32(),
     };
-    let function_data = ir::FunctionData::new(format!("@{}", self.ident), Vec::new(), func_type);
-    let func = program.new_func(function_data);
+    ctx.func_enter(&self.ident, Vec::new(), func_type);
 
-    ctx.function = Some(func);
+    let entry = ctx.dfg_bb_create("%entry");
+    ctx.layout_bb_enter(entry);
 
-    // create entry bb in program
-    let entry = ctx
-      .dfg_mut()
-      .unwrap()
-      .new_bb()
-      .basic_block(Some("%entry".into())); // also format! or to_string
-    ctx
-      .layout_mut()
-      .unwrap()
-      .bbs_mut()
-      .push_key_back(entry)
-      .unwrap();
+    self.block.generate(ctx)?;
 
-    ctx.basic_block = Some(entry);
+    // Ensure the last reachable basic block ends with a terminator.
+    if ctx.bb_is_active() {
+      let zero = ctx.dfg_val_int(0);
+      ctx.inst_ret(Some(zero));
+    }
 
-    for block_item in &self.block.block_items {
-      if ctx.basic_block.is_none() {
-        // return early
+    ctx.func_exit();
+    Ok(())
+  }
+}
+
+impl KoopaGenerator for ast::Block {
+  type T = ();
+
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
+    ctx.scope_in();
+    for block_item in &self.block_items {
+      if !ctx.bb_is_active() {
         break;
       }
       match block_item {
-        ast::BlockItem::Decl(decl) => {
-          decl.generate(ctx)?;
-        }
-        ast::BlockItem::Stmt(stmt) => {
-          stmt.generate(ctx)?;
-        }
+        ast::BlockItem::Decl(decl) => decl.generate(ctx)?,
+        ast::BlockItem::Stmt(stmt) => stmt.generate(ctx)?,
       }
     }
-
+    ctx.scope_out();
     Ok(())
   }
 }
@@ -88,56 +76,34 @@ impl KoopaGenerator for ast::FuncDef {
 impl KoopaGenerator for ast::Decl {
   type T = ();
 
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Decl::ConstDecl(const_decl) => match const_decl.b_type {
         ast::BType::Int => {
           for const_def in &const_decl.const_defs {
-            let value = &const_def.const_init_val.generate(ctx)?;
-            if let ValueWrapper::Const(val) = value {
-              ctx.add_symbol(&const_def.ident, context::Symbol::Const(*val))?;
-            } else {
-              dbg!("Unresolved Const Init Val");
-            }
+            let val = const_def.const_init_val.eval(ctx)?;
+            ctx.symbol_add(&const_def.ident, Symbol::Const(val))?;
           }
         }
       },
       ast::Decl::VarDecl(var_decl) => match var_decl.b_type {
         ast::BType::Int => {
           for var_def in &var_decl.var_defs {
-            let init_val = match &var_def.init_val {
-              Some(init_val) => match init_val.generate(ctx)? {
-                ValueWrapper::Const(val) => ctx.dfg_mut().unwrap().new_value().integer(val),
-                ValueWrapper::IrValue(value) => value,
-              },
-              None => ctx.dfg_mut().unwrap().new_value().integer(0),
-            };
-
-            let bb = ctx.basic_block.unwrap();
-
-            let alloc = ctx.dfg_mut().unwrap().new_value().alloc(Type::get_i32());
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(alloc)
-              .unwrap();
-
-            let store = ctx.dfg_mut().unwrap().new_value().store(init_val, alloc);
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(store)
-              .unwrap();
-
-            ctx.add_symbol(&var_def.ident, context::Symbol::Var(alloc))?;
+            let init_val = var_def
+              .init_val
+              .as_ref()
+              .map(|exp| exp.generate(ctx))
+              .transpose()?;
+            let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
+            if let Some(val) = init_val {
+              ctx.inst_store(val, alloc);
+            }
+            // Uninitialized local variables hold indeterminate values (reading before assignment is UB).
+            ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
           }
         }
       },
-    };
+    }
     Ok(())
   }
 }
@@ -145,35 +111,18 @@ impl KoopaGenerator for ast::Decl {
 impl KoopaGenerator for ast::Stmt {
   type T = ();
 
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Stmt::AssignStmt { l_val, exp } => {
-        let dest = ctx
-          .get_symbol(&l_val.ident)
-          .ok_or(Error::Other("Unidentified symbol name".to_string()))?
-          .clone();
-        let dest = match dest {
-          context::Symbol::Var(value) => value,
-          context::Symbol::Const(_) => {
-            return Err(Error::Other("Cannot assign to const".to_string()));
-          }
+        let dest = match ctx
+          .symbol_get(&l_val.ident)
+          .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+        {
+          Symbol::Var(value) => value,
+          Symbol::Const(_) => return Err(Error::AssignToConst(l_val.ident.clone())),
         };
-
-        let exp = match exp.generate(ctx)? {
-          ValueWrapper::Const(val) => ctx.dfg_mut().unwrap().new_value().integer(val),
-          ValueWrapper::IrValue(value) => value,
-        };
-
-        let bb = ctx.basic_block.unwrap();
-
-        let store = ctx.dfg_mut().unwrap().new_value().store(exp, dest);
-        ctx
-          .layout_mut()
-          .unwrap()
-          .bb_mut(bb)
-          .insts_mut()
-          .push_key_back(store)
-          .unwrap();
+        let val = exp.generate(ctx)?;
+        ctx.inst_store(val, dest);
       }
       ast::Stmt::ExpStmt { exp } => {
         if let Some(exp) = exp {
@@ -181,323 +130,136 @@ impl KoopaGenerator for ast::Stmt {
         }
       }
       ast::Stmt::ReturnStmt { exp } => {
-        let ret_val = match exp {
-          Some(exp) => {
-            let exp = match exp.generate(ctx)? {
-              ValueWrapper::Const(val) => ctx.dfg_mut().unwrap().new_value().integer(val),
-              ValueWrapper::IrValue(value) => value,
-            };
-            Some(exp)
-          }
-          None => None,
-        };
-
-        let bb = ctx.basic_block.unwrap();
-
-        let ret = ctx.dfg_mut().unwrap().new_value().ret(ret_val);
-        ctx
-          .layout_mut()
-          .unwrap()
-          .bb_mut(bb)
-          .insts_mut()
-          .push_key_back(ret)
-          .unwrap();
-
-        // return early
-        ctx.basic_block = None;
+        let ret_val = exp.as_ref().map(|e| e.generate(ctx)).transpose()?;
+        ctx.inst_ret(ret_val);
       }
       ast::Stmt::IfStmt { .. } => todo!("lv6 if-else"),
-      ast::Stmt::BlockStmt { block } => {
-        ctx.enter_block();
-        for block_item in &block.block_items {
-          if ctx.basic_block.is_none() {
-            // return early
-            break;
-          }
-          match block_item {
-            ast::BlockItem::Decl(decl) => {
-              decl.generate(ctx)?;
-            }
-            ast::BlockItem::Stmt(stmt) => {
-              stmt.generate(ctx)?;
-            }
-          }
-        }
-        ctx.exit_block();
-      }
+      ast::Stmt::BlockStmt { block } => block.generate(ctx)?,
     }
     Ok(())
   }
 }
 
-impl KoopaGenerator for ast::Value {
-  type T = ValueWrapper;
-
-  fn generate(&self, ctx: &mut context::Context) -> Result<Self::T> {
-    let value = match self {
-      ast::Value::ConstExp(val) => ValueWrapper::Const(*val),
-      ast::Value::LVal(l_val) => {
-        match ctx
-          .get_symbol(&l_val.ident)
-          .ok_or(Error::Other("".to_string()))?
-          .clone()
-        {
-          context::Symbol::Const(val) => ValueWrapper::Const(val),
-          context::Symbol::Var(alloc) => {
-            let bb = ctx.basic_block.unwrap();
-            let load = ctx.dfg_mut().unwrap().new_value().load(alloc);
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(load)
-              .unwrap();
-            ValueWrapper::IrValue(load)
-          }
-        }
-      }
-      ast::Value::UnaryExp { operand, operator } => match operand.generate(ctx)? {
-        ValueWrapper::Const(val) => match operator {
-          ast::UnaryOperator::Add => ValueWrapper::Const(val),
-          ast::UnaryOperator::Sub => ValueWrapper::Const(-val),
-          ast::UnaryOperator::LogiNot => ValueWrapper::Const(if val == 0 { 1 } else { 0 }),
-        },
-        ValueWrapper::IrValue(value) => match operator {
-          ast::UnaryOperator::Add => ValueWrapper::IrValue(value),
-          ast::UnaryOperator::Sub => {
-            let bb = ctx.basic_block.unwrap();
-            let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-            let sub = ctx
-              .dfg_mut()
-              .unwrap()
-              .new_value()
-              .binary(ir::BinaryOp::Sub, zero, value);
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(sub)
-              .unwrap();
-            ValueWrapper::IrValue(sub)
-          }
-          ast::UnaryOperator::LogiNot => {
-            let bb = ctx.basic_block.unwrap();
-            let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-            let eq = ctx
-              .dfg_mut()
-              .unwrap()
-              .new_value()
-              .binary(ir::BinaryOp::Eq, value, zero);
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(eq)
-              .unwrap();
-            ValueWrapper::IrValue(eq)
-          }
-        },
+impl ConstEval for ast::Value {
+  fn eval(&self, ctx: &Context) -> Result<i32> {
+    match self {
+      ast::Value::ConstExp(val) => Ok(*val),
+      ast::Value::LVal(l_val) => match ctx
+        .symbol_get(&l_val.ident)
+        .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+      {
+        Symbol::Const(val) => Ok(val),
+        Symbol::Var(_) => Err(Error::NonConstExpr),
       },
+      ast::Value::UnaryExp { operand, operator } => {
+        let val = operand.eval(ctx)?;
+        Ok(match operator {
+          ast::UnaryOperator::Add => val,
+          ast::UnaryOperator::Sub => val.wrapping_neg(),
+          ast::UnaryOperator::LogiNot => i32::from(val == 0),
+        })
+      }
       ast::Value::BinaryExp {
         operand_left,
         operand_right,
         operator,
       } => {
-        let operand_left = operand_left.generate(ctx)?;
-        let operand_right = operand_right.generate(ctx)?;
-        match (operand_left, operand_right) {
-          (ValueWrapper::Const(left), ValueWrapper::Const(right)) => match operator {
-            ast::BinaryOperator::LogiOr => {
-              ValueWrapper::Const(if left != 0 || right != 0 { 1 } else { 0 })
+        match operator {
+          ast::BinaryOperator::LogiAnd => {
+            if operand_left.eval(ctx)? == 0 {
+              return Ok(0);
             }
-            ast::BinaryOperator::LogiAnd => {
-              ValueWrapper::Const(if left != 0 && right != 0 { 1 } else { 0 })
+            return Ok(i32::from(operand_right.eval(ctx)? != 0));
+          }
+          ast::BinaryOperator::LogiOr => {
+            if operand_left.eval(ctx)? != 0 {
+              return Ok(1);
             }
-            ast::BinaryOperator::Eq => ValueWrapper::Const(if left == right { 1 } else { 0 }),
-            ast::BinaryOperator::Neq => ValueWrapper::Const(if left != right { 1 } else { 0 }),
-            ast::BinaryOperator::Lt => ValueWrapper::Const(if left < right { 1 } else { 0 }),
-            ast::BinaryOperator::Gt => ValueWrapper::Const(if left > right { 1 } else { 0 }),
-            ast::BinaryOperator::Leq => ValueWrapper::Const(if left <= right { 1 } else { 0 }),
-            ast::BinaryOperator::Geq => ValueWrapper::Const(if left >= right { 1 } else { 0 }),
-            ast::BinaryOperator::Add => ValueWrapper::Const(left + right),
-            ast::BinaryOperator::Sub => ValueWrapper::Const(left - right),
-            ast::BinaryOperator::Mul => ValueWrapper::Const(left * right),
-            ast::BinaryOperator::Div => ValueWrapper::Const(left / right),
-            ast::BinaryOperator::Mod => ValueWrapper::Const(left % right),
-          },
-          (ValueWrapper::Const(left), ValueWrapper::IrValue(right)) => {
-            let bb = ctx.basic_block.unwrap();
-            let binary = match operator.try_into() {
-              Ok(op) => {
-                let left = ctx.dfg_mut().unwrap().new_value().integer(left);
-                ctx.dfg_mut().unwrap().new_value().binary(op, left, right)
-              }
-              Err(BinaryOpError::LogiOr) => {
-                if left != 0 {
-                  return Ok(ValueWrapper::Const(1));
-                } else {
-                  let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, right, zero)
-                }
-              }
-              Err(BinaryOpError::LogiAnd) => {
-                if left == 0 {
-                  return Ok(ValueWrapper::Const(0));
-                } else {
-                  let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, right, zero)
-                }
-              }
-            };
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(binary)
-              .unwrap();
-            ValueWrapper::IrValue(binary)
+            return Ok(i32::from(operand_right.eval(ctx)? != 0));
           }
-          (ValueWrapper::IrValue(left), ValueWrapper::Const(right)) => {
-            let bb = ctx.basic_block.unwrap();
-            let binary = match operator.try_into() {
-              Ok(op) => {
-                let right = ctx.dfg_mut().unwrap().new_value().integer(right);
-                ctx.dfg_mut().unwrap().new_value().binary(op, left, right)
-              }
-              Err(BinaryOpError::LogiOr) => {
-                if right != 0 {
-                  return Ok(ValueWrapper::Const(1));
-                } else {
-                  let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, left, zero)
-                }
-              }
-              Err(BinaryOpError::LogiAnd) => {
-                if right == 0 {
-                  return Ok(ValueWrapper::Const(0));
-                } else {
-                  let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, left, zero)
-                }
-              }
-            };
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(binary)
-              .unwrap();
-            ValueWrapper::IrValue(binary)
+          _ => {}
+        }
+
+        let lhs = operand_left.eval(ctx)?;
+        let rhs = operand_right.eval(ctx)?;
+        Ok(match operator {
+          ast::BinaryOperator::Eq => i32::from(lhs == rhs),
+          ast::BinaryOperator::Neq => i32::from(lhs != rhs),
+          ast::BinaryOperator::Lt => i32::from(lhs < rhs),
+          ast::BinaryOperator::Gt => i32::from(lhs > rhs),
+          ast::BinaryOperator::Leq => i32::from(lhs <= rhs),
+          ast::BinaryOperator::Geq => i32::from(lhs >= rhs),
+          ast::BinaryOperator::Add => lhs.wrapping_add(rhs),
+          ast::BinaryOperator::Sub => lhs.wrapping_sub(rhs),
+          ast::BinaryOperator::Mul => lhs.wrapping_mul(rhs),
+          ast::BinaryOperator::Div => {
+            if rhs == 0 {
+              return Err(Error::DivByZero);
+            }
+            lhs.wrapping_div(rhs)
           }
-          (ValueWrapper::IrValue(left), ValueWrapper::IrValue(right)) => {
-            let bb = ctx.basic_block.unwrap();
-            let binary = match operator.try_into() {
-              Ok(op) => ctx.dfg_mut().unwrap().new_value().binary(op, left, right),
-              Err(BinaryOpError::LogiOr) => {
-                let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                let neq_left_zero =
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, left, zero);
-                ctx
-                  .layout_mut()
-                  .unwrap()
-                  .bb_mut(bb)
-                  .insts_mut()
-                  .push_key_back(neq_left_zero)
-                  .unwrap();
-                let neq_right_zero =
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, right, zero);
-                ctx
-                  .layout_mut()
-                  .unwrap()
-                  .bb_mut(bb)
-                  .insts_mut()
-                  .push_key_back(neq_right_zero)
-                  .unwrap();
+          ast::BinaryOperator::Mod => {
+            if rhs == 0 {
+              return Err(Error::DivByZero);
+            }
+            lhs.wrapping_rem(rhs)
+          }
+          ast::BinaryOperator::LogiAnd | ast::BinaryOperator::LogiOr => unreachable!(),
+        })
+      }
+    }
+  }
+}
 
-                ctx.dfg_mut().unwrap().new_value().binary(
-                  ir::BinaryOp::Or,
-                  neq_left_zero,
-                  neq_right_zero,
-                )
-              }
-              Err(BinaryOpError::LogiAnd) => {
-                let zero = ctx.dfg_mut().unwrap().new_value().integer(0);
-                let neq_left_zero =
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, left, zero);
-                ctx
-                  .layout_mut()
-                  .unwrap()
-                  .bb_mut(bb)
-                  .insts_mut()
-                  .push_key_back(neq_left_zero)
-                  .unwrap();
-                let neq_right_zero =
-                  ctx
-                    .dfg_mut()
-                    .unwrap()
-                    .new_value()
-                    .binary(ir::BinaryOp::NotEq, right, zero);
-                ctx
-                  .layout_mut()
-                  .unwrap()
-                  .bb_mut(bb)
-                  .insts_mut()
-                  .push_key_back(neq_right_zero)
-                  .unwrap();
+impl KoopaGenerator for ast::Value {
+  type T = ir::Value;
 
-                ctx.dfg_mut().unwrap().new_value().binary(
-                  ir::BinaryOp::And,
-                  neq_left_zero,
-                  neq_right_zero,
-                )
-              }
-            };
-            ctx
-              .layout_mut()
-              .unwrap()
-              .bb_mut(bb)
-              .insts_mut()
-              .push_key_back(binary)
-              .unwrap();
-            ValueWrapper::IrValue(binary)
+  fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
+    match self {
+      ast::Value::ConstExp(val) => Ok(ctx.dfg_val_int(*val)),
+      ast::Value::LVal(l_val) => match ctx
+        .symbol_get(&l_val.ident)
+        .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+      {
+        Symbol::Const(val) => Ok(ctx.dfg_val_int(val)),
+        Symbol::Var(alloc) => Ok(ctx.inst_load(alloc)),
+      },
+      ast::Value::UnaryExp { operand, operator } => {
+        let val = operand.generate(ctx)?;
+        match operator {
+          ast::UnaryOperator::Add => Ok(val),
+          ast::UnaryOperator::Sub => {
+            let zero = ctx.dfg_val_int(0);
+            Ok(ctx.inst_binary(ir::BinaryOp::Sub, zero, val))
+          }
+          ast::UnaryOperator::LogiNot => {
+            let zero = ctx.dfg_val_int(0);
+            Ok(ctx.inst_binary(ir::BinaryOp::Eq, val, zero))
           }
         }
       }
-    };
-
-    Ok(value)
+      ast::Value::BinaryExp {
+        operand_left,
+        operand_right,
+        operator,
+      } => {
+        let lhs = operand_left.generate(ctx)?;
+        let rhs = operand_right.generate(ctx)?;
+        match operator.to_koopa_op() {
+          Some(op) => Ok(ctx.inst_binary(op, lhs, rhs)),
+          None => {
+            let zero = ctx.dfg_val_int(0);
+            let lhs_bool = ctx.inst_binary(ir::BinaryOp::NotEq, lhs, zero);
+            let rhs_bool = ctx.inst_binary(ir::BinaryOp::NotEq, rhs, zero);
+            let bit_op = match operator {
+              ast::BinaryOperator::LogiOr => ir::BinaryOp::Or,
+              ast::BinaryOperator::LogiAnd => ir::BinaryOp::And,
+              _ => unreachable!(),
+            };
+            Ok(ctx.inst_binary(bit_op, lhs_bool, rhs_bool))
+          }
+        }
+      }
+    }
   }
 }

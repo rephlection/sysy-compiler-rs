@@ -103,7 +103,7 @@ pub struct LVal {
   pub ident: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BinaryOperator {
   LogiOr,
   LogiAnd,
@@ -120,34 +120,26 @@ pub enum BinaryOperator {
   Mod,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum BinaryOpError {
-  LogiOr,
-  LogiAnd,
-}
-
-impl TryFrom<&BinaryOperator> for koopa::ir::BinaryOp {
-  type Error = BinaryOpError;
-  fn try_from(op: &BinaryOperator) -> Result<Self, Self::Error> {
-    match op {
-      BinaryOperator::LogiOr => Err(BinaryOpError::LogiOr),
-      BinaryOperator::LogiAnd => Err(BinaryOpError::LogiAnd),
-      BinaryOperator::Eq => Ok(Self::Eq),
-      BinaryOperator::Neq => Ok(Self::NotEq),
-      BinaryOperator::Lt => Ok(Self::Lt),
-      BinaryOperator::Gt => Ok(Self::Gt),
-      BinaryOperator::Leq => Ok(Self::Le),
-      BinaryOperator::Geq => Ok(Self::Ge),
-      BinaryOperator::Add => Ok(Self::Add),
-      BinaryOperator::Sub => Ok(Self::Sub),
-      BinaryOperator::Mul => Ok(Self::Mul),
-      BinaryOperator::Div => Ok(Self::Div),
-      BinaryOperator::Mod => Ok(Self::Mod),
+impl BinaryOperator {
+  pub fn to_koopa_op(self) -> Option<koopa::ir::BinaryOp> {
+    match self {
+      Self::LogiOr | Self::LogiAnd => None,
+      Self::Eq => Some(koopa::ir::BinaryOp::Eq),
+      Self::Neq => Some(koopa::ir::BinaryOp::NotEq),
+      Self::Lt => Some(koopa::ir::BinaryOp::Lt),
+      Self::Gt => Some(koopa::ir::BinaryOp::Gt),
+      Self::Leq => Some(koopa::ir::BinaryOp::Le),
+      Self::Geq => Some(koopa::ir::BinaryOp::Ge),
+      Self::Add => Some(koopa::ir::BinaryOp::Add),
+      Self::Sub => Some(koopa::ir::BinaryOp::Sub),
+      Self::Mul => Some(koopa::ir::BinaryOp::Mul),
+      Self::Div => Some(koopa::ir::BinaryOp::Div),
+      Self::Mod => Some(koopa::ir::BinaryOp::Mod),
     }
   }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnaryOperator {
   Add,
   Sub,
