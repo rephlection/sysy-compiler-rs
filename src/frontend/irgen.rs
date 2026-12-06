@@ -206,6 +206,7 @@ impl KoopaGenerator for ast::Stmt {
         // return early
         ctx.basic_block = None;
       }
+      ast::Stmt::IfStmt { .. } => todo!("lv6 if-else"),
       ast::Stmt::BlockStmt { block } => {
         ctx.enter_block();
         for block_item in &block.block_items {

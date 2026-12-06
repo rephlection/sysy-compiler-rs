@@ -107,16 +107,7 @@ VarDecl: ast::VarDecl = {
 /// VarDef        ::= IDENT | IDENT "=" InitVal;
 VarDefs: Vec<ast::VarDef> = Comma<VarDef>;
 VarDef: ast::VarDef = {
-  <ident: "IDENT"> <init_val: ("=" <InitVal>)?> => match init_val {
-    None => ast::VarDef {
-      ident: ident,
-      init_val: None,
-    },
-    Some(init_val) => ast::VarDef {
-      ident: ident,
-      init_val: Some(init_val),
-    },
-  }
+  <ident: "IDENT"> <init_val: ("=" <InitVal>)?> => ast::VarDef { ident, init_val },
 }
 
 /// InitVal       ::= Exp;
@@ -178,175 +169,95 @@ Exp: ast::Value = {
 /// LOrExp      ::= LAndExp | LOrExp "||" LAndExp;
 LOrExp: ast::Value = {
   <l_and_exp: LAndExp> => <>,
-  <l_or_exp: LOrExp> "||" <l_and_exp: LAndExp> => {
-    if let (ast::Value::ConstExp(l_or_exp), ast::Value::ConstExp(l_and_exp)) = (&l_or_exp, &l_and_exp) {
-      if *l_or_exp != 0 || *l_and_exp != 0 { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(l_or_exp),
-        operand_right: Box::new(l_and_exp),
-        operator: ast::BinaryOperator::LogiOr,
-      }
-    }
+  <l_or_exp: LOrExp> "||" <l_and_exp: LAndExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(l_or_exp),
+    operand_right: Box::new(l_and_exp),
+    operator: ast::BinaryOperator::LogiOr,
   },
 }
 
 /// LAndExp     ::= EqExp | LAndExp "&&" EqExp;
 LAndExp: ast::Value = {
   <eq_exp: EqExp> => <>,
-  <l_and_exp: LAndExp> "&&" <eq_exp: EqExp> => {
-    if let (ast::Value::ConstExp(l_and_exp), ast::Value::ConstExp(eq_exp)) = (&l_and_exp, &eq_exp) {
-      if *l_and_exp != 0 && *eq_exp != 0 { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(l_and_exp),
-        operand_right: Box::new(eq_exp),
-        operator: ast::BinaryOperator::LogiAnd,
-      }
-    }
-  }
+  <l_and_exp: LAndExp> "&&" <eq_exp: EqExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(l_and_exp),
+    operand_right: Box::new(eq_exp),
+    operator: ast::BinaryOperator::LogiAnd,
+  },
 }
 
 /// EqExp       ::= RelExp | EqExp ("==" | "!=") RelExp;
 EqExp: ast::Value = {
   <rel_exp: RelExp> => <>,
-  <eq_exp: EqExp> "==" <rel_exp: RelExp> => {
-    if let (ast::Value::ConstExp(eq_exp), ast::Value::ConstExp(rel_exp)) = (&eq_exp, &rel_exp) {
-      if *eq_exp == *rel_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(eq_exp),
-        operand_right: Box::new(rel_exp),
-        operator: ast::BinaryOperator::Eq,
-      }
-    }
+  <eq_exp: EqExp> "==" <rel_exp: RelExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(eq_exp),
+    operand_right: Box::new(rel_exp),
+    operator: ast::BinaryOperator::Eq,
   },
-  <eq_exp: EqExp> "!=" <rel_exp: RelExp> => {
-    if let (ast::Value::ConstExp(eq_exp), ast::Value::ConstExp(rel_exp)) = (&eq_exp, &rel_exp) {
-      if *eq_exp != *rel_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(eq_exp),
-        operand_right: Box::new(rel_exp),
-        operator: ast::BinaryOperator::Neq,
-      }
-    }
+  <eq_exp: EqExp> "!=" <rel_exp: RelExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(eq_exp),
+    operand_right: Box::new(rel_exp),
+    operator: ast::BinaryOperator::Neq,
   },
 }
 
 /// RelExp      ::= AddExp | RelExp ("<" | ">" | "<=" | ">=") AddExp;
 RelExp: ast::Value = {
   <add_exp: AddExp> => <>,
-  <rel_exp: RelExp> "<" <add_exp: AddExp> => {
-    if let (ast::Value::ConstExp(rel_exp), ast::Value::ConstExp(add_exp)) = (&rel_exp, &add_exp) {
-      if *rel_exp < *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(rel_exp),
-        operand_right: Box::new(add_exp),
-        operator: ast::BinaryOperator::Lt,
-      }
-    }
+  <rel_exp: RelExp> "<" <add_exp: AddExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(rel_exp),
+    operand_right: Box::new(add_exp),
+    operator: ast::BinaryOperator::Lt,
   },
-  <rel_exp: RelExp> ">" <add_exp: AddExp> => {
-    if let (ast::Value::ConstExp(rel_exp), ast::Value::ConstExp(add_exp)) = (&rel_exp, &add_exp) {
-      if *rel_exp > *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(rel_exp),
-        operand_right: Box::new(add_exp),
-        operator: ast::BinaryOperator::Gt,
-      }
-    }
+  <rel_exp: RelExp> ">" <add_exp: AddExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(rel_exp),
+    operand_right: Box::new(add_exp),
+    operator: ast::BinaryOperator::Gt,
   },
-  <rel_exp: RelExp> "<=" <add_exp: AddExp> => {
-    if let (ast::Value::ConstExp(rel_exp), ast::Value::ConstExp(add_exp)) = (&rel_exp, &add_exp) {
-      if *rel_exp <= *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(rel_exp),
-        operand_right: Box::new(add_exp),
-        operator: ast::BinaryOperator::Leq,
-      }
-    }
+  <rel_exp: RelExp> "<=" <add_exp: AddExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(rel_exp),
+    operand_right: Box::new(add_exp),
+    operator: ast::BinaryOperator::Leq,
   },
-  <rel_exp: RelExp> ">=" <add_exp: AddExp> => {
-    if let (ast::Value::ConstExp(rel_exp), ast::Value::ConstExp(add_exp)) = (&rel_exp, &add_exp) {
-      if *rel_exp >= *add_exp { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(rel_exp),
-        operand_right: Box::new(add_exp),
-        operator: ast::BinaryOperator::Geq,
-      }
-    }
+  <rel_exp: RelExp> ">=" <add_exp: AddExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(rel_exp),
+    operand_right: Box::new(add_exp),
+    operator: ast::BinaryOperator::Geq,
   },
 }
 
 /// AddExp      ::= MulExp | AddExp ("+" | "-") MulExp;
 AddExp: ast::Value = {
   <mul_exp: MulExp> => <>,
-  <add_exp: AddExp> "+" <mul_exp: MulExp> => {
-    if let (ast::Value::ConstExp(add_exp), ast::Value::ConstExp(mul_exp)) = (&add_exp, &mul_exp) {
-      ast::Value::ConstExp(*add_exp + *mul_exp)
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(add_exp),
-        operand_right: Box::new(mul_exp),
-        operator: ast::BinaryOperator::Add,
-      }
-    }
+  <add_exp: AddExp> "+" <mul_exp: MulExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(add_exp),
+    operand_right: Box::new(mul_exp),
+    operator: ast::BinaryOperator::Add,
   },
-  <add_exp: AddExp> "-" <mul_exp: MulExp> => {
-    if let (ast::Value::ConstExp(add_exp), ast::Value::ConstExp(mul_exp)) = (&add_exp, &mul_exp) {
-      ast::Value::ConstExp(*add_exp - *mul_exp)
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(add_exp),
-        operand_right: Box::new(mul_exp),
-        operator: ast::BinaryOperator::Sub,
-      }
-    }
+  <add_exp: AddExp> "-" <mul_exp: MulExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(add_exp),
+    operand_right: Box::new(mul_exp),
+    operator: ast::BinaryOperator::Sub,
   },
 }
 
 /// MulExp      ::= UnaryExp | MulExp ("*" | "/" | "%") UnaryExp;
 MulExp: ast::Value = {
   <unary_exp: UnaryExp> => <>,
-  <mul_exp: MulExp> "*" <unary_exp: UnaryExp> => {
-    if let (ast::Value::ConstExp(mul_exp), ast::Value::ConstExp(unary_exp)) = (&mul_exp, &unary_exp) {
-      ast::Value::ConstExp(*mul_exp * *unary_exp)
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(mul_exp),
-        operand_right: Box::new(unary_exp),
-        operator: ast::BinaryOperator::Mul,
-      }
-    }
+  <mul_exp: MulExp> "*" <unary_exp: UnaryExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(mul_exp),
+    operand_right: Box::new(unary_exp),
+    operator: ast::BinaryOperator::Mul,
   },
-  <mul_exp: MulExp> "/" <unary_exp: UnaryExp> => {
-    if let (ast::Value::ConstExp(lhs), ast::Value::ConstExp(rhs)) = (&mul_exp, &unary_exp)
-      && *rhs != 0 // in case (1 || (1 / 0))
-    {
-      ast::Value::ConstExp(*lhs / *rhs)
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(mul_exp),
-        operand_right: Box::new(unary_exp),
-        operator: ast::BinaryOperator::Div,
-      }
-    }
+  <mul_exp: MulExp> "/" <unary_exp: UnaryExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(mul_exp),
+    operand_right: Box::new(unary_exp),
+    operator: ast::BinaryOperator::Div,
   },
-  <mul_exp: MulExp> "%" <unary_exp: UnaryExp> => {
-    if let (ast::Value::ConstExp(mul_exp), ast::Value::ConstExp(unary_exp)) = (&mul_exp, &unary_exp) {
-      ast::Value::ConstExp(*mul_exp % *unary_exp)
-    } else {
-      ast::Value::BinaryExp {
-        operand_left: Box::new(mul_exp),
-        operand_right: Box::new(unary_exp),
-        operator: ast::BinaryOperator::Mod,
-      }
-    }
+  <mul_exp: MulExp> "%" <unary_exp: UnaryExp> => ast::Value::BinaryExp {
+    operand_left: Box::new(mul_exp),
+    operand_right: Box::new(unary_exp),
+    operator: ast::BinaryOperator::Mod,
   },
 }
 
@@ -354,37 +265,18 @@ MulExp: ast::Value = {
 /// UnaryOp     ::= "+" | "-" | "!";
 UnaryExp: ast::Value = {
   <primary_exp: PrimaryExp> => <>,
-  "+" <unary_exp: UnaryExp> => {
-    if let ast::Value::ConstExp(unary_exp) = &unary_exp {
-      ast::Value::ConstExp(*unary_exp)
-    } else {
-      ast::Value::UnaryExp {
-        operand: Box::new(unary_exp),
-        operator: ast::UnaryOperator::Add,
-      }
-    }
+  "+" <unary_exp: UnaryExp> => ast::Value::UnaryExp {
+    operand: Box::new(unary_exp),
+    operator: ast::UnaryOperator::Add,
   },
-  "-" <unary_exp: UnaryExp> => {
-    if let ast::Value::ConstExp(unary_exp) = &unary_exp {
-      ast::Value::ConstExp(- *unary_exp)
-    } else {
-      ast::Value::UnaryExp {
-        operand: Box::new(unary_exp),
-        operator: ast::UnaryOperator::Sub,
-      }
-    }
+  "-" <unary_exp: UnaryExp> => ast::Value::UnaryExp {
+    operand: Box::new(unary_exp),
+    operator: ast::UnaryOperator::Sub,
   },
-  "!" <unary_exp: UnaryExp> => {
-    if let ast::Value::ConstExp(unary_exp) = &unary_exp {
-      // !unary_exp // This is Bitwise-NOT in Rust!
-      if *unary_exp == 0 { ast::Value::ConstExp(1) } else { ast::Value::ConstExp(0) }
-    } else {
-      ast::Value::UnaryExp {
-        operand: Box::new(unary_exp),
-        operator: ast::UnaryOperator::LogiNot,
-      }
-    }
-  }
+  "!" <unary_exp: UnaryExp> => ast::Value::UnaryExp {
+    operand: Box::new(unary_exp),
+    operator: ast::UnaryOperator::LogiNot,
+  },
 }
 
 /// PrimaryExp    ::= "(" Exp ")" | LVal | Number;
