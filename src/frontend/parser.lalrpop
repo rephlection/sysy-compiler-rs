@@ -12,6 +12,8 @@ extern {
     "int" => Token::KeywordInt,
     "return" => Token::KeywordReturn,
     "const" => Token::KeywordConst,
+    "if" => Token::KeywordIf,
+    "else" => Token::KeywordElse,
     "IDENT" => Token::Identifier(<String>),
     "DECIMAL" => Token::Decimal(<i32>),
     "OCTAL" => Token::Octal(<i32>),
@@ -122,14 +124,44 @@ InitVal: ast::Value = {
   <exp: Exp> => <>,
 }
 
+Stmt: ast::Stmt = {
+  <stmt: OpenStmt> => stmt,
+  <stmt: ClosedStmt> => stmt,
+}
+
+OpenStmt: ast::Stmt = {
+  "if" "(" <exp: Exp> ")" <stmt: Stmt> => {
+    ast::Stmt::IfStmt {
+      cond: exp,
+      then_stmt: Box::new(stmt),
+      else_stmt: None,
+    }
+  },
+  "if" "(" <exp: Exp> ")" <stmt: ClosedStmt> "else" <else_stmt: OpenStmt> => {
+    ast::Stmt::IfStmt {
+      cond: exp,
+      then_stmt: Box::new(stmt),
+      else_stmt: Some(Box::new(else_stmt)),
+    }
+  },
+}
+
 /// Stmt ::= LVal "=" Exp ";"
 ///        | [Exp] ";"
 ///        | Block
+///        | "if" "(" Exp ")" Stmt ["else" Stmt]
 ///        | "return" [Exp] ";";
-Stmt: ast::Stmt = {
+ClosedStmt: ast::Stmt = {
   <l_val: LVal> "=" <exp: Exp> ";" => ast::Stmt::AssignStmt { <> },
   <exp: Exp?> ";" => ast::Stmt::ExpStmt { <> },
   <block: Block> => ast::Stmt::BlockStmt { <> },
+  "if" "(" <exp: Exp> ")" <stmt: ClosedStmt> "else" <else_stmt: ClosedStmt> => {
+    ast::Stmt::IfStmt {
+      cond: exp,
+      then_stmt: Box::new(stmt),
+      else_stmt: Some(Box::new(else_stmt)),
+    }
+  },
   "return" <exp: Exp?> ";" => ast::Stmt::ReturnStmt { <> },
 }
 

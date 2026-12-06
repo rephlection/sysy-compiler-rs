@@ -26,6 +26,10 @@ pub enum Token {
   KeywordReturn,
   #[token("const")]
   KeywordConst,
+  #[token("if")]
+  KeywordIf,
+  #[token("else")]
+  KeywordElse,
 
   #[regex("[_a-zA-Z][_0-9a-zA-Z]*", |lex| lex.slice().to_string())]
   Identifier(String),
