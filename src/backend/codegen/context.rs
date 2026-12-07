@@ -1,25 +1,208 @@
 use std::collections::HashMap;
+use std::fmt::Write;
 
-use koopa::ir;
+use koopa::ir::{self, ValueKind};
 
+use super::reg::RVReg;
+
+/// RISC-V codegen context for lowering a Koopa `Program` to RV32IM assembly.
+///
+/// Method prefixes separate abstraction layers (mirroring `irgen::context`):
+/// - `func_*`: active function lifecycle.
+/// - `stack_*`: Koopa `Value` -> stack frame slot layout.
+/// - `asm_*`: pure RV32IM assembly/directive emission (registers & immediates only; no IR queries).
+/// - `emit_*`: high-level Koopa/ABI emission combining IR/stack state with `asm_*` primitives.
 pub struct Context<'c> {
-  pub code: Vec<String>,
-  pub program: &'c ir::Program,
-  pub func_data: Option<&'c ir::FunctionData>,
-  pub stack: HashMap<ir::Value, i32>,
-  pub is_return_val: bool,
-  pub reg: i32,
+  out: String,
+  program: &'c ir::Program,
+  func_data: Option<&'c ir::FunctionData>,
+  stack: HashMap<ir::Value, i32>,
+  stack_size: i32,
 }
+
+// ============================================================================
+// Lifecycle & internal helpers
+// ============================================================================
 
 impl<'c> Context<'c> {
   pub fn new(program: &'c ir::Program) -> Self {
     Self {
-      code: vec![],
-      program: program,
+      out: String::new(),
+      program,
       func_data: None,
       stack: HashMap::new(),
-      is_return_val: false,
-      reg: 0,
+      stack_size: 0,
     }
+  }
+
+  pub fn into_output(self) -> String {
+    self.out
+  }
+
+  pub fn func_data(&self) -> &'c ir::FunctionData {
+    self.func_data.expect("not in a function")
+  }
+}
+
+// ============================================================================
+// `func_*`: active function lifecycle
+// ============================================================================
+
+impl<'c> Context<'c> {
+  pub fn func_enter(&mut self, func: ir::Function) -> &'c ir::FunctionData {
+    let data = self.program.func(func);
+    self.func_data = Some(data);
+    self.stack.clear();
+    self.stack_size = 0;
+    data
+  }
+
+  pub fn func_exit(&mut self) {
+    self.func_data = None;
+    self.stack.clear();
+    self.stack_size = 0;
+  }
+}
+
+// ============================================================================
+// `stack_*`: stack frame layout & slot lookup
+// ============================================================================
+
+impl<'c> Context<'c> {
+  /// Scans all instructions in the current function and assigns 4-byte stack slots
+  /// to every instruction that produces a non-unit value, aligning frame size to 16 bytes.
+  pub fn stack_alloc_frame(&mut self) {
+    let func_data = self.func_data();
+    let mut offset = 0;
+
+    for (_, bb_node) in func_data.layout().bbs() {
+      for (&inst, _) in bb_node.insts() {
+        let inst_data = func_data.dfg().value(inst);
+        if !inst_data.ty().is_unit() {
+          self.stack.insert(inst, offset);
+          // 4 bytes suffices for i32 and pointers through Lv8; in Lv9 `ValueKind::Alloc`
+          // of arrays must allocate the pointee size (`TypeKind::Pointer(inner) => inner.size()`).
+          offset += 4;
+        }
+      }
+    }
+
+    self.stack_size = (offset + 15) & !15;
+  }
+
+  pub fn stack_slot(&self, val: ir::Value) -> Option<i32> {
+    self.stack.get(&val).copied()
+  }
+}
+
+// ============================================================================
+// `asm_*`: pure RV32IM directives, labels & instructions (no IR knowledge)
+// ============================================================================
+
+impl<'c> Context<'c> {
+  pub fn asm_directive_text(&mut self) {
+    writeln!(self.out, "\t.text").unwrap();
+  }
+
+  pub fn asm_directive_globl(&mut self, symbol: &str) {
+    writeln!(self.out, "\t.globl {symbol}").unwrap();
+  }
+
+  pub fn asm_label(&mut self, label: &str) {
+    writeln!(self.out, "{label}:").unwrap();
+  }
+
+  pub fn asm_li(&mut self, rd: RVReg, imm: i32) {
+    writeln!(self.out, "\tli\t{rd}, {imm}").unwrap();
+  }
+
+  /// Emits `addi rd, rs, imm`, falling back to `li t2, imm; add rd, rs, t2`
+  /// when `imm` overflows the 12-bit signed range `[-2048, 2047]`.
+  pub fn asm_addi(&mut self, rd: RVReg, rs: RVReg, imm: i32) {
+    if (-2048..=2047).contains(&imm) {
+      writeln!(self.out, "\taddi\t{rd}, {rs}, {imm}").unwrap();
+    } else {
+      self.asm_li(RVReg::Tmp2, imm);
+      self.asm_reg("add", rd, rs, RVReg::Tmp2);
+    }
+  }
+
+  pub fn asm_lw(&mut self, rd: RVReg, offset: i32, base: RVReg) {
+    writeln!(self.out, "\tlw\t{rd}, {offset}({base})").unwrap();
+  }
+
+  pub fn asm_sw(&mut self, rs: RVReg, offset: i32, base: RVReg) {
+    writeln!(self.out, "\tsw\t{rs}, {offset}({base})").unwrap();
+  }
+
+  /// Loads a word from `offset(sp)`, handling offsets outside `[-2048, 2047]` via `t2`.
+  pub fn asm_lw_sp(&mut self, rd: RVReg, offset: i32) {
+    let (base, off) = self.asm_sp_addr(offset);
+    self.asm_lw(rd, off, base);
+  }
+
+  /// Stores a word to `offset(sp)`, handling offsets outside `[-2048, 2047]` via `t2`.
+  pub fn asm_sw_sp(&mut self, rs: RVReg, offset: i32) {
+    let (base, off) = self.asm_sp_addr(offset);
+    self.asm_sw(rs, off, base);
+  }
+
+  pub fn asm_reg(&mut self, op: &str, rd: RVReg, rs1: RVReg, rs2: RVReg) {
+    writeln!(self.out, "\t{op}\t{rd}, {rs1}, {rs2}").unwrap();
+  }
+
+  pub fn asm_imm(&mut self, op: &str, rd: RVReg, rs: RVReg, imm: i32) {
+    writeln!(self.out, "\t{op}\t{rd}, {rs}, {imm}").unwrap();
+  }
+
+  pub fn asm_unary(&mut self, op: &str, rd: RVReg, rs: RVReg) {
+    writeln!(self.out, "\t{op}\t{rd}, {rs}").unwrap();
+  }
+
+  pub fn asm_ret(&mut self) {
+    writeln!(self.out, "\tret").unwrap();
+  }
+
+  /// Resolves a `sp`-relative offset into `(base_reg, imm12)`, materializing
+  /// out-of-range offsets into `t2`.
+  fn asm_sp_addr(&mut self, offset: i32) -> (RVReg, i32) {
+    if (-2048..=2047).contains(&offset) {
+      (RVReg::StackPtr, offset)
+    } else {
+      self.asm_li(RVReg::Tmp2, offset);
+      self.asm_reg("add", RVReg::Tmp2, RVReg::StackPtr, RVReg::Tmp2);
+      (RVReg::Tmp2, 0)
+    }
+  }
+}
+
+// ============================================================================
+// `emit_*`: high-level Koopa / ABI emission (bridges IR & stack with `asm_*`)
+// ============================================================================
+
+impl<'c> Context<'c> {
+  /// Loads any Koopa `Value` (integer constant or stack-allocated result) into `rd`.
+  pub fn emit_load_val(&mut self, val: ir::Value, rd: RVReg) {
+    let val_data = self.func_data().dfg().value(val);
+    match val_data.kind() {
+      ValueKind::Integer(int) => self.asm_li(rd, int.value()),
+      _ => {
+        let offset = self.stack_slot(val).expect("value has no stack slot");
+        self.asm_lw_sp(rd, offset);
+      }
+    }
+  }
+
+  pub fn emit_prologue(&mut self) {
+    if self.stack_size > 0 {
+      self.asm_addi(RVReg::StackPtr, RVReg::StackPtr, -self.stack_size);
+    }
+  }
+
+  pub fn emit_epilogue(&mut self) {
+    if self.stack_size > 0 {
+      self.asm_addi(RVReg::StackPtr, RVReg::StackPtr, self.stack_size);
+    }
+    self.asm_ret();
   }
 }

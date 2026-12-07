@@ -1,341 +1,141 @@
-use std::collections::HashMap;
-
-use crate::{Error, Result};
 use koopa::ir::{self, ValueKind};
+
+use context::Context;
+use reg::RVReg;
 
 pub mod context;
 pub mod reg;
 
-pub fn generate_riscv(program: &ir::Program) -> Result<Vec<String>> {
-  let mut ctx = context::Context::new(program);
-  program.generate(&mut ctx)?;
-  Ok(ctx.code)
+pub fn generate_riscv(program: &ir::Program) -> String {
+  let mut ctx = Context::new(program);
+  program.generate(&mut ctx);
+  ctx.into_output()
 }
 
 trait RiscvGenerator {
-  fn generate(&self, ctx: &mut context::Context) -> Result<()>;
+  fn generate(&self, ctx: &mut Context);
 }
 
 impl RiscvGenerator for ir::Program {
-  fn generate(&self, ctx: &mut context::Context) -> Result<()> {
-    let code = &mut ctx.code;
-    code.push(format!("\t.text"));
+  fn generate(&self, ctx: &mut Context) {
+    ctx.asm_directive_text();
     for &func in self.func_layout() {
-      func.generate(ctx)?;
+      func.generate(ctx);
     }
-    Ok(())
   }
 }
 
 impl RiscvGenerator for ir::Function {
-  fn generate(&self, ctx: &mut context::Context) -> Result<()> {
-    let code = &mut ctx.code;
-    let func_data = ctx.program.func(*self);
+  fn generate(&self, ctx: &mut Context) {
+    let func_data = ctx.func_enter(*self);
+    if func_data.layout().bbs().is_empty() {
+      ctx.func_exit();
+      return;
+    }
 
-    ctx.func_data = Some(func_data);
+    let func_name = func_data.name().trim_start_matches('@');
+    ctx.asm_directive_globl(func_name);
+    ctx.asm_label(func_name);
 
-    let func_name: String = func_data.name().chars().skip(1).collect();
-    code.push(format!("\t.globl {}", func_name));
+    ctx.stack_alloc_frame();
+    ctx.emit_prologue();
 
-    ctx.stack = HashMap::new();
-    let mut stack_space = 0;
+    let entry_bb = func_data.layout().entry_bb();
     for (&bb, bb_node) in func_data.layout().bbs() {
-      let code = &mut ctx.code;
-      let bb_data = func_data.dfg().bb(bb);
-
-      if let Some(name) = bb_data.name() {
-        if name == "%entry" {
-          code.push(format!("{}:", func_name));
-        }
+      if Some(bb) != entry_bb {
+        // Non-entry basic block labels will be emitted here in Lv6.
       }
-
       for (&inst, _) in bb_node.insts() {
-        let inst_data = ctx
-          .func_data
-          .ok_or(Error::Other("FunctionData not found".to_string()))?
-          .dfg()
-          .value(inst);
-        match inst_data.kind() {
-          ValueKind::Integer(_) => {}
-          // ValueKind::ZeroInit(zero_init) => todo!(),
-          // ValueKind::Undef(undef) => todo!(),
-          // ValueKind::Aggregate(aggregate) => todo!(),
-          // ValueKind::FuncArgRef(func_arg_ref) => todo!(),
-          // ValueKind::BlockArgRef(block_arg_ref) => todo!(),
-          ValueKind::Alloc(_) => {
-            ctx.stack.insert(inst, stack_space);
-            stack_space += 4;
-          }
-          // ValueKind::GlobalAlloc(global_alloc) => todo!(),
-          ValueKind::Load(_) => {
-            ctx.stack.insert(inst, stack_space);
-            stack_space += 4;
-          }
-          ValueKind::Store(_) => {}
-          // ValueKind::GetPtr(get_ptr) => todo!(),
-          // ValueKind::GetElemPtr(get_elem_ptr) => todo!(),
-          ValueKind::Binary(_) => {
-            ctx.stack.insert(inst, stack_space);
-            stack_space += 4;
-          }
-          // ValueKind::Branch(branch) => todo!(),
-          // ValueKind::Jump(jump) => todo!(),
-          // ValueKind::Call(call) => todo!(),
-          ValueKind::Return(_) => {}
-          _ => unreachable!(),
-        }
-      }
-    }
-    stack_space = (stack_space + 15) & !15;
-    let addi_imm_max = 1 << 11;
-    let code = &mut ctx.code;
-    if -stack_space >= addi_imm_max || -stack_space < -addi_imm_max {
-      code.push(format!("\tli\tt0,\t{}", -stack_space));
-      code.push(format!("\tadd\tsp,\tsp,\tt0"));
-    } else {
-      code.push(format!("\taddi\tsp,\tsp,\t{}", -stack_space));
-    }
-
-    for (_, bb_node) in func_data.layout().bbs() {
-      for (&inst, _) in bb_node.insts() {
-        inst.generate(ctx)?;
+        inst.generate(ctx);
       }
     }
 
-    let code = &mut ctx.code;
-    if stack_space >= addi_imm_max || stack_space < -addi_imm_max {
-      code.push(format!("\tli\tt0,\t{}", stack_space));
-      code.push(format!("\tadd\tsp,\tsp,\tt0"));
-    } else {
-      code.push(format!("\taddi\tsp,\tsp,\t{}", stack_space));
-    }
-    ctx.code.push(format!("\tret"));
-
-    Ok(())
+    ctx.func_exit();
   }
 }
 
-fn emit_stack_access(code: &mut Vec<String>, op: &str, reg: &str, offset: i32) {
-  let (base, offset) = if (-2048..=2047).contains(&offset) {
-    ("sp", offset)
-  } else {
-    code.push(format!("\tli\tt2,\t{offset}"));
-    code.push("\tadd\tt2,\tsp,\tt2".into());
-    ("t2", 0)
-  };
-  code.push(format!("\t{op}\t{reg},\t{offset}({base})"));
-}
-
 impl RiscvGenerator for ir::Value {
-  fn generate(&self, ctx: &mut context::Context) -> Result<()> {
-    let inst_data = ctx
-      .func_data
-      .ok_or(Error::Other("FunctionData not found".to_string()))?
-      .dfg()
-      .value(*self);
+  fn generate(&self, ctx: &mut Context) {
+    let inst_data = ctx.func_data().dfg().value(*self);
     match inst_data.kind() {
-      ValueKind::Integer(int) => {
-        ctx.code.push(format!(
-          "\tli\t{},\t{}",
-          if ctx.is_return_val {
-            "a0".to_string()
-          } else {
-            format!("t{}", ctx.reg)
-          },
-          int.value()
-        ));
+      ValueKind::Integer(_)
+      | ValueKind::ZeroInit(_)
+      | ValueKind::Undef(_)
+      | ValueKind::Aggregate(_)
+      | ValueKind::FuncArgRef(_)
+      | ValueKind::BlockArgRef(_)
+      | ValueKind::GlobalAlloc(_) => {
+        unreachable!("non-local/non-instruction value in basic block layout")
       }
-      // ValueKind::ZeroInit(zero_init) => todo!(),
-      // ValueKind::Undef(undef) => todo!(),
-      // ValueKind::Aggregate(aggregate) => todo!(),
-      // ValueKind::FuncArgRef(func_arg_ref) => todo!(),
-      // ValueKind::BlockArgRef(block_arg_ref) => todo!(),
       ValueKind::Alloc(_) => {}
-      // ValueKind::GlobalAlloc(global_alloc) => todo!(),
       ValueKind::Load(load) => {
-        let src = *ctx
-          .stack
-          .get(&load.src())
-          .ok_or(Error::Other("Unallocated".to_string()))?;
-        let dest = *ctx
-          .stack
-          .get(self)
-          .ok_or(Error::Other("Unallocated".to_string()))?;
-        emit_stack_access(&mut ctx.code, "lw", "t0", src);
-        emit_stack_access(&mut ctx.code, "sw", "t0", dest);
+        let src = ctx
+          .stack_slot(load.src())
+          .expect("load src has no stack slot");
+        let dest = ctx.stack_slot(*self).expect("load dest has no stack slot");
+        ctx.asm_lw_sp(RVReg::Tmp0, src);
+        ctx.asm_sw_sp(RVReg::Tmp0, dest);
       }
       ValueKind::Store(store) => {
-        match ctx.stack.get(&store.value()) {
-          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t0", offset),
-          None => store.value().generate(ctx)?,
-        }
-        let dest = *ctx
-          .stack
-          .get(&store.dest())
-          .ok_or(Error::Other("Unallocated".to_string()))?;
-        emit_stack_access(&mut ctx.code, "sw", "t0", dest);
+        ctx.emit_load_val(store.value(), RVReg::Tmp0);
+        let dest = ctx
+          .stack_slot(store.dest())
+          .expect("store dest has no stack slot");
+        ctx.asm_sw_sp(RVReg::Tmp0, dest);
       }
-      // ValueKind::GetPtr(get_ptr) => todo!(),
-      // ValueKind::GetElemPtr(get_elem_ptr) => todo!(),
+      ValueKind::GetPtr(_) => todo!("lv9 getptr"),
+      ValueKind::GetElemPtr(_) => todo!("lv9 getelemptr"),
       ValueKind::Binary(binary) => {
-        match ctx.stack.get(&binary.lhs()) {
-          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t0", offset),
-          None => binary.lhs().generate(ctx)?,
-        }
+        ctx.emit_load_val(binary.lhs(), RVReg::Tmp0);
+        ctx.emit_load_val(binary.rhs(), RVReg::Tmp1);
 
-        ctx.reg = 1;
-
-        match ctx.stack.get(&binary.rhs()) {
-          Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "t1", offset),
-          None => binary.rhs().generate(ctx)?,
-        }
-
-        ctx.reg = 0;
-
-        let reg_result = "t0";
-        let reg_lhs = "t0";
-        let reg_rhs = "t1";
+        let (rd, lhs, rhs) = (RVReg::Tmp0, RVReg::Tmp0, RVReg::Tmp1);
         match binary.op() {
           ir::BinaryOp::NotEq => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "xor", reg_result, reg_lhs, reg_rhs
-            ));
-            ctx
-              .code
-              .push(format!("\t{}\t{}, {}", "snez", reg_result, reg_result));
+            ctx.asm_reg("xor", rd, lhs, rhs);
+            ctx.asm_unary("snez", rd, rd);
           }
           ir::BinaryOp::Eq => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "xor", reg_result, reg_lhs, reg_rhs
-            ));
-            ctx
-              .code
-              .push(format!("\t{}\t{}, {}", "seqz", reg_result, reg_result));
+            ctx.asm_reg("xor", rd, lhs, rhs);
+            ctx.asm_unary("seqz", rd, rd);
           }
-          ir::BinaryOp::Gt => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "slt", reg_result, reg_rhs, reg_lhs
-            ));
-          }
-          ir::BinaryOp::Lt => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "slt", reg_result, reg_lhs, reg_rhs
-            ));
-          }
+          ir::BinaryOp::Gt => ctx.asm_reg("slt", rd, rhs, lhs),
+          ir::BinaryOp::Lt => ctx.asm_reg("slt", rd, lhs, rhs),
           ir::BinaryOp::Ge => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "slt", reg_result, reg_lhs, reg_rhs
-            ));
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "xori", reg_result, reg_result, "1"
-            ));
+            ctx.asm_reg("slt", rd, lhs, rhs);
+            ctx.asm_imm("xori", rd, rd, 1);
           }
           ir::BinaryOp::Le => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "slt", reg_result, reg_rhs, reg_lhs
-            ));
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "xori", reg_result, reg_result, "1"
-            ));
+            ctx.asm_reg("slt", rd, rhs, lhs);
+            ctx.asm_imm("xori", rd, rd, 1);
           }
-          ir::BinaryOp::Add => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "add", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Sub => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "sub", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Mul => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "mul", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Div => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "div", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Mod => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "rem", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::And => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "and", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Or => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "or", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Xor => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "xor", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Shl => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "sll", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Shr => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "srl", reg_result, reg_lhs, reg_rhs
-            ));
-          }
-          ir::BinaryOp::Sar => {
-            ctx.code.push(format!(
-              "\t{}\t{}, {}, {}",
-              "sra", reg_result, reg_lhs, reg_rhs
-            ));
-          }
+          ir::BinaryOp::Add => ctx.asm_reg("add", rd, lhs, rhs),
+          ir::BinaryOp::Sub => ctx.asm_reg("sub", rd, lhs, rhs),
+          ir::BinaryOp::Mul => ctx.asm_reg("mul", rd, lhs, rhs),
+          ir::BinaryOp::Div => ctx.asm_reg("div", rd, lhs, rhs),
+          ir::BinaryOp::Mod => ctx.asm_reg("rem", rd, lhs, rhs),
+          ir::BinaryOp::And => ctx.asm_reg("and", rd, lhs, rhs),
+          ir::BinaryOp::Or => ctx.asm_reg("or", rd, lhs, rhs),
+          ir::BinaryOp::Xor => ctx.asm_reg("xor", rd, lhs, rhs),
+          ir::BinaryOp::Shl => ctx.asm_reg("sll", rd, lhs, rhs),
+          ir::BinaryOp::Shr => ctx.asm_reg("srl", rd, lhs, rhs),
+          ir::BinaryOp::Sar => ctx.asm_reg("sra", rd, lhs, rhs),
         }
 
-        let offset = *ctx
-          .stack
-          .get(self)
-          .ok_or(Error::Other("Unallocated".to_string()))?;
-        emit_stack_access(&mut ctx.code, "sw", "t0", offset);
+        let dest = ctx
+          .stack_slot(*self)
+          .expect("binary result has no stack slot");
+        ctx.asm_sw_sp(rd, dest);
       }
-      // ValueKind::Branch(branch) => todo!(),
-      // ValueKind::Jump(jump) => todo!(),
-      // ValueKind::Call(call) => todo!(),
+      ValueKind::Branch(_) => todo!("lv6 branch"),
+      ValueKind::Jump(_) => todo!("lv6 jump"),
+      ValueKind::Call(_) => todo!("lv8 call"),
       ValueKind::Return(ret) => {
         if let Some(val) = ret.value() {
-          ctx.is_return_val = true;
-          match ctx.stack.get(&val) {
-            Some(&offset) => emit_stack_access(&mut ctx.code, "lw", "a0", offset),
-            None => val.generate(ctx)?,
-          }
-          ctx.is_return_val = false
+          ctx.emit_load_val(val, RVReg::Arg0Ret);
         }
+        ctx.emit_epilogue();
       }
-      _ => unreachable!(),
     }
-
-    Ok(())
   }
 }

@@ -1,7 +1,6 @@
 use koopa::back::KoopaGenerator;
 use std::env::args;
 use std::fs;
-use std::io::Write;
 
 pub mod backend;
 pub mod frontend;
@@ -31,9 +30,6 @@ pub enum Error {
 
   #[error("division or modulo by zero in constant expression")]
   DivByZero,
-
-  #[error("other error: {0}")]
-  Other(String),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -88,18 +84,13 @@ fn main() -> Result<()> {
       .expect("KoopaGenerator output must be valid UTF-8");
     println!("{text_form_ir}");
 
-    let code = backend::codegen::generate_riscv(&koopa_ir)?;
-    for line in code {
-      println!("{line}");
-    }
+    let code = backend::codegen::generate_riscv(&koopa_ir);
+    print!("{code}");
   } else if mode == Mode::Koopa {
     KoopaGenerator::from_path(&output)?.generate_on(&koopa_ir)?;
   } else if mode == Mode::Riscv {
-    let code = backend::codegen::generate_riscv(&koopa_ir)?;
-    let mut output = fs::File::create(output)?;
-    for line in code {
-      writeln!(output, "{line}")?;
-    }
+    let code = backend::codegen::generate_riscv(&koopa_ir);
+    fs::write(output, code)?;
   }
 
   Ok(())
