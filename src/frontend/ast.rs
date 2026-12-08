@@ -78,6 +78,12 @@ pub enum Stmt {
     then_stmt: Box<Stmt>,
     else_stmt: Option<Box<Stmt>>,
   },
+  WhileStmt {
+    cond: Value,
+    body: Box<Stmt>,
+  },
+  BreakStmt,
+  ContinueStmt,
   ReturnStmt {
     exp: Option<Value>,
   },

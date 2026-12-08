@@ -30,6 +30,12 @@ pub enum Token {
   KeywordIf,
   #[token("else")]
   KeywordElse,
+  #[token("while")]
+  KeywordWhile,
+  #[token("break")]
+  KeywordBreak,
+  #[token("continue")]
+  KeywordContinue,
 
   #[regex("[_a-zA-Z][_0-9a-zA-Z]*", |lex| lex.slice().to_string())]
   Identifier(String),

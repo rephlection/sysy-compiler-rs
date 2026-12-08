@@ -14,6 +14,9 @@ extern {
     "const" => Token::KeywordConst,
     "if" => Token::KeywordIf,
     "else" => Token::KeywordElse,
+    "while" => Token::KeywordWhile,
+    "break" => Token::KeywordBreak,
+    "continue" => Token::KeywordContinue,
     "IDENT" => Token::Identifier(<String>),
     "DECIMAL" => Token::Decimal(<i32>),
     "OCTAL" => Token::Octal(<i32>),
@@ -135,12 +138,21 @@ OpenStmt: ast::Stmt = {
       else_stmt: Some(Box::new(else_stmt)),
     }
   },
+  "while" "(" <exp: Exp> ")" <stmt: OpenStmt> => {
+    ast::Stmt::WhileStmt {
+      cond: exp,
+      body: Box::new(stmt),
+    }
+  },
 }
 
 /// Stmt ::= LVal "=" Exp ";"
 ///        | [Exp] ";"
 ///        | Block
 ///        | "if" "(" Exp ")" Stmt ["else" Stmt]
+///        | "while" "(" Exp ")" Stmt
+///        | "break" ";"
+///        | "continue" ";"
 ///        | "return" [Exp] ";";
 ClosedStmt: ast::Stmt = {
   <l_val: LVal> "=" <exp: Exp> ";" => ast::Stmt::AssignStmt { <> },
@@ -153,6 +165,12 @@ ClosedStmt: ast::Stmt = {
       else_stmt: Some(Box::new(else_stmt)),
     }
   },
+  "while" "(" <exp: Exp> ")" <stmt: ClosedStmt> => ast::Stmt::WhileStmt {
+    cond: exp,
+    body: Box::new(stmt),
+  },
+  "break" ";" => ast::Stmt::BreakStmt,
+  "continue" ";" => ast::Stmt::ContinueStmt,
   "return" <exp: Exp?> ";" => ast::Stmt::ReturnStmt { <> },
 }
 

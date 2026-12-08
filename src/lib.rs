@@ -29,6 +29,12 @@ pub enum Error {
 
   #[error("division or modulo by zero in constant expression")]
   DivByZero,
+
+  #[error("break outside while loop")]
+  BreakOutsideLoop,
+
+  #[error("continue outside while loop")]
+  ContinueOutsideLoop,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -66,10 +72,7 @@ pub fn frontend_koopa_text(src: &str) -> Result<String> {
 pub fn koopa_to_text(program: &ir::Program) -> Result<String> {
   let mut generator = KoopaGenerator::new(Vec::new());
   generator.generate_on(program)?;
-  Ok(
-    String::from_utf8(generator.writer())
-      .expect("KoopaGenerator output must be valid UTF-8"),
-  )
+  Ok(String::from_utf8(generator.writer()).expect("KoopaGenerator output must be valid UTF-8"))
 }
 
 // ============================================================================

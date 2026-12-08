@@ -168,6 +168,39 @@ impl KoopaGenerator for ast::Stmt {
           ctx.layout_bb_enter(end_bb);
         }
       }
+      ast::Stmt::WhileStmt { cond, body } => {
+        let id = ctx.next_while_stmt_id();
+        let cond_bb = ctx.dfg_bb_create(Some(format!("%while_cond_{id}")));
+        let body_bb = ctx.dfg_bb_create(Some(format!("%while_body_{id}")));
+        let end_bb = ctx.dfg_bb_create(Some(format!("%while_end_{id}")));
+
+        ctx.inst_jump(cond_bb);
+
+        ctx.layout_bb_enter(cond_bb);
+        let cond = cond.generate(ctx)?;
+        ctx.inst_branch(cond, body_bb, end_bb);
+
+        ctx.layout_bb_enter(body_bb);
+        ctx.loop_in(cond_bb, end_bb);
+        body.generate(ctx)?;
+        if ctx.bb_is_active() {
+          ctx.inst_jump(cond_bb);
+        }
+        ctx.loop_out();
+
+        ctx.layout_bb_enter(end_bb);
+      }
+      ast::Stmt::BreakStmt => {
+        let target = ctx.loop_current().ok_or(Error::BreakOutsideLoop)?.end_bb;
+        ctx.inst_jump(target);
+      }
+      ast::Stmt::ContinueStmt => {
+        let target = ctx
+          .loop_current()
+          .ok_or(Error::ContinueOutsideLoop)?
+          .cond_bb;
+        ctx.inst_jump(target);
+      }
       ast::Stmt::BlockStmt { block } => block.generate(ctx)?,
     }
     Ok(())

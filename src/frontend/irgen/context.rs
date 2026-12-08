@@ -21,7 +21,15 @@ pub struct Context {
   basic_block: Option<ir::BasicBlock>,
   /// Stack of lexical scopes; index 0 is the global scope.
   sym_tabs: Vec<HashMap<String, Symbol>>,
-  if_stmt_cnt: i32,
+  if_stmt_cnt: u32,
+  while_stmt_cnt: u32,
+  loop_targets: Vec<LoopTarget>,
+}
+
+#[derive(Clone, Copy)]
+pub struct LoopTarget {
+  pub cond_bb: ir::BasicBlock,
+  pub end_bb: ir::BasicBlock,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -42,6 +50,8 @@ impl Context {
       basic_block: None,
       sym_tabs: vec![HashMap::new()],
       if_stmt_cnt: 0,
+      while_stmt_cnt: 0,
+      loop_targets: vec![],
     }
   }
 
@@ -65,9 +75,31 @@ impl Context {
     self.program.func_mut(func).layout_mut()
   }
 
-  pub fn next_if_stmt_id(&mut self) -> i32 {
+  pub fn next_if_stmt_id(&mut self) -> u32 {
     self.if_stmt_cnt += 1;
     self.if_stmt_cnt
+  }
+
+  pub fn next_while_stmt_id(&mut self) -> u32 {
+    self.while_stmt_cnt += 1;
+    self.while_stmt_cnt
+  }
+}
+
+// ============================================================================
+// `loop_*`: while loop targets context
+// ============================================================================
+impl Context {
+  pub fn loop_in(&mut self, cond_bb: ir::BasicBlock, end_bb: ir::BasicBlock) {
+    self.loop_targets.push(LoopTarget { cond_bb, end_bb });
+  }
+
+  pub fn loop_out(&mut self) {
+    self.loop_targets.pop();
+  }
+
+  pub fn loop_current(&self) -> Option<LoopTarget> {
+    self.loop_targets.last().copied()
   }
 }
 
@@ -215,7 +247,7 @@ impl Context {
       .layout_mut()
       .bb_mut(entry)
       .insts_mut()
-      .push_key_front(inst)
+      .push_key_front(inst) // THIS IS CRUCIAL
       .expect("duplicate alloc in entry bb");
     inst
   }
