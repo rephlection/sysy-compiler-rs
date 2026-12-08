@@ -133,7 +133,47 @@ impl KoopaGenerator for ast::Stmt {
         let ret_val = exp.as_ref().map(|e| e.generate(ctx)).transpose()?;
         ctx.inst_ret(ret_val);
       }
-      ast::Stmt::IfStmt { .. } => todo!("lv6 if-else"),
+      ast::Stmt::IfStmt {
+        cond,
+        then_stmt,
+        else_stmt,
+      } => {
+        let cond = cond.generate(ctx)?;
+
+        let if_stmt_id = ctx.next_if_stmt_id();
+        let then_bb = ctx.dfg_bb_create(&format!("%if-then{}", if_stmt_id));
+        let end_bb = ctx.dfg_bb_create(&format!("%if-end{}", if_stmt_id));
+        match else_stmt {
+          Some(else_stmt) => {
+            let else_bb = ctx.dfg_bb_create(&format!("%if-else{}", if_stmt_id));
+            ctx.inst_branch(cond, then_bb, else_bb);
+            ctx.layout_bb_enter(then_bb);
+            then_stmt.generate(ctx)?;
+            if ctx.bb_is_active() {
+              ctx.inst_jump(end_bb);
+            }
+
+            ctx.layout_bb_enter(else_bb);
+            else_stmt.generate(ctx)?;
+            if ctx.bb_is_active() {
+              ctx.inst_jump(end_bb);
+            }
+          }
+          None => {
+            ctx.inst_branch(cond, then_bb, end_bb);
+            ctx.layout_bb_enter(then_bb);
+            then_stmt.generate(ctx)?;
+            if ctx.bb_is_active() {
+              ctx.inst_jump(end_bb);
+            }
+          }
+        };
+
+        // CAUTION: check if end_bb is still reachable
+        if !ctx.dfg_bb_used_by_empty(end_bb) {
+          ctx.layout_bb_enter(end_bb);
+        }
+      }
       ast::Stmt::BlockStmt { block } => block.generate(ctx)?,
     }
     Ok(())

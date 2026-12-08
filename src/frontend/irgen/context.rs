@@ -21,6 +21,7 @@ pub struct Context {
   basic_block: Option<ir::BasicBlock>,
   /// Stack of lexical scopes; index 0 is the global scope.
   sym_tabs: Vec<HashMap<String, Symbol>>,
+  if_stmt_cnt: i32,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -40,12 +41,18 @@ impl Context {
       function: None,
       basic_block: None,
       sym_tabs: vec![HashMap::new()],
+      if_stmt_cnt: 0,
     }
   }
 
   /// Returns whether the current basic block is still open for emitting instructions.
   pub fn bb_is_active(&self) -> bool {
     self.basic_block.is_some()
+  }
+
+  fn dfg(&self) -> &DataFlowGraph {
+    let func = self.function.expect("not in a function");
+    self.program.func(func).dfg()
   }
 
   fn dfg_mut(&mut self) -> &mut DataFlowGraph {
@@ -56,6 +63,11 @@ impl Context {
   fn layout_mut(&mut self) -> &mut Layout {
     let func = self.function.expect("not in a function");
     self.program.func_mut(func).layout_mut()
+  }
+
+  pub fn next_if_stmt_id(&mut self) -> i32 {
+    self.if_stmt_cnt += 1;
+    self.if_stmt_cnt
   }
 }
 
@@ -110,7 +122,12 @@ impl Context {
 
 impl Context {
   /// Registers a new function in `program` and sets it as the active function.
-  pub fn func_enter(&mut self, name: &str, params: Vec<ir::Type>, ret_ty: ir::Type) -> ir::Function {
+  pub fn func_enter(
+    &mut self,
+    name: &str,
+    params: Vec<ir::Type>,
+    ret_ty: ir::Type,
+  ) -> ir::Function {
     let func_data = ir::FunctionData::new(format!("@{name}"), params, ret_ty);
     let func = self.program.new_func(func_data);
     self.function = Some(func);
@@ -137,6 +154,10 @@ impl Context {
   /// Creates an `i32` constant value in DFG (constants never enter Layout).
   pub fn dfg_val_int(&mut self, val: i32) -> ir::Value {
     self.dfg_mut().new_value().integer(val)
+  }
+
+  pub fn dfg_bb_used_by_empty(&self, bb: ir::BasicBlock) -> bool {
+    self.dfg().bb(bb).used_by().is_empty()
   }
 }
 
@@ -216,6 +237,21 @@ impl Context {
 
   pub fn inst_ret(&mut self, value: Option<ir::Value>) {
     let inst = self.dfg_mut().new_value().ret(value);
+    self.layout_inst_terminate(inst);
+  }
+
+  pub fn inst_branch(
+    &mut self,
+    cond: ir::Value,
+    true_bb: ir::BasicBlock,
+    false_bb: ir::BasicBlock,
+  ) {
+    let inst = self.dfg_mut().new_value().branch(cond, true_bb, false_bb);
+    self.layout_inst_terminate(inst);
+  }
+
+  pub fn inst_jump(&mut self, target: ir::BasicBlock) {
+    let inst = self.dfg_mut().new_value().jump(target);
     self.layout_inst_terminate(inst);
   }
 }
