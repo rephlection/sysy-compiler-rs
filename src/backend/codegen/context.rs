@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use koopa::ir::{self, ValueKind};
 
@@ -18,6 +18,9 @@ pub struct Context<'c> {
   func_data: Option<&'c ir::FunctionData>,
   stack: HashMap<ir::Value, i32>,
   stack_size: i32,
+  // store IDs instead of full labels to avoid struct borrow conflict
+  bb_labels: HashMap<ir::BasicBlock, BbLabel>,
+  next_bb_id: u32,
 }
 
 // ============================================================================
@@ -32,6 +35,8 @@ impl<'c> Context<'c> {
       func_data: None,
       stack: HashMap::new(),
       stack_size: 0,
+      bb_labels: HashMap::new(),
+      next_bb_id: 0,
     }
   }
 
@@ -41,6 +46,28 @@ impl<'c> Context<'c> {
 
   pub fn func_data(&self) -> &'c ir::FunctionData {
     self.func_data.expect("not in a function")
+  }
+}
+
+// ============================================================================
+// `label_*`: target label management
+// ============================================================================
+#[derive(Clone, Copy)]
+pub struct BbLabel(u32);
+
+impl fmt::Display for BbLabel {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, ".L_bb_{}", self.0)
+  }
+}
+
+impl<'c> Context<'c> {
+  pub fn label_bb(&mut self, bb: ir::BasicBlock) -> BbLabel {
+    *self.bb_labels.entry(bb).or_insert_with(|| {
+      let bb_label = BbLabel(self.next_bb_id);
+      self.next_bb_id += 1;
+      bb_label
+    })
   }
 }
 
@@ -61,6 +88,7 @@ impl<'c> Context<'c> {
     self.func_data = None;
     self.stack.clear();
     self.stack_size = 0;
+    self.bb_labels.clear(); // DO NOT reset next_bb_id!
   }
 }
 
@@ -108,7 +136,7 @@ impl<'c> Context<'c> {
     writeln!(self.out, "\t.globl {symbol}").unwrap();
   }
 
-  pub fn asm_label(&mut self, label: &str) {
+  pub fn asm_label(&mut self, label: impl fmt::Display) {
     writeln!(self.out, "{label}:").unwrap();
   }
 
@@ -163,6 +191,14 @@ impl<'c> Context<'c> {
     writeln!(self.out, "\tret").unwrap();
   }
 
+  pub fn asm_bnez(&mut self, reg: RVReg, target: impl fmt::Display) {
+    writeln!(self.out, "\tbnez\t{reg}, {target}").unwrap();
+  }
+
+  pub fn asm_jump(&mut self, target: impl fmt::Display) {
+    writeln!(self.out, "\tj\t{target}").unwrap();
+  }
+
   /// Resolves a `sp`-relative offset into `(base_reg, imm12)`, materializing
   /// out-of-range offsets into `t2`.
   fn asm_sp_addr(&mut self, offset: i32) -> (RVReg, i32) {
@@ -191,6 +227,16 @@ impl<'c> Context<'c> {
         self.asm_lw_sp(rd, offset);
       }
     }
+  }
+
+  pub fn emit_branch(
+    &mut self,
+    reg: RVReg,
+    true_target: impl fmt::Display,
+    false_target: impl fmt::Display,
+  ) {
+    self.asm_bnez(reg, true_target);
+    self.asm_jump(false_target);
   }
 
   pub fn emit_prologue(&mut self) {

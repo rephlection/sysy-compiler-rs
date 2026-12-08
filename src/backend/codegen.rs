@@ -43,7 +43,8 @@ impl RiscvGenerator for ir::Function {
     let entry_bb = func_data.layout().entry_bb();
     for (&bb, bb_node) in func_data.layout().bbs() {
       if Some(bb) != entry_bb {
-        // Non-entry basic block labels will be emitted here in Lv6.
+        let bb_label = ctx.label_bb(bb);
+        ctx.asm_label(bb_label);
       }
       for (&inst, _) in bb_node.insts() {
         inst.generate(ctx);
@@ -127,8 +128,16 @@ impl RiscvGenerator for ir::Value {
           .expect("binary result has no stack slot");
         ctx.asm_sw_sp(rd, dest);
       }
-      ValueKind::Branch(_) => todo!("lv6 branch"),
-      ValueKind::Jump(_) => todo!("lv6 jump"),
+      ValueKind::Branch(branch) => {
+        ctx.emit_load_val(branch.cond(), RVReg::Tmp0);
+        let true_bb_label = ctx.label_bb(branch.true_bb());
+        let false_bb_label = ctx.label_bb(branch.false_bb());
+        ctx.emit_branch(RVReg::Tmp0, true_bb_label, false_bb_label);
+      }
+      ValueKind::Jump(jump) => {
+        let jump_target_label = ctx.label_bb(jump.target());
+        ctx.asm_jump(jump_target_label);
+      }
       ValueKind::Call(_) => todo!("lv8 call"),
       ValueKind::Return(ret) => {
         if let Some(val) = ret.value() {
