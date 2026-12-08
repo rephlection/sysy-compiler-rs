@@ -140,36 +140,30 @@ impl KoopaGenerator for ast::Stmt {
       } => {
         let cond = cond.generate(ctx)?;
 
-        let if_stmt_id = ctx.next_if_stmt_id();
-        let then_bb = ctx.dfg_bb_create(Some(format!("%if_then_{}", if_stmt_id)));
-        let end_bb = ctx.dfg_bb_create(Some(format!("%if_end_{}", if_stmt_id)));
-        match else_stmt {
-          Some(else_stmt) => {
-            let else_bb = ctx.dfg_bb_create(Some(format!("%if_else_{}", if_stmt_id)));
-            ctx.inst_branch(cond, then_bb, else_bb);
-            ctx.layout_bb_enter(then_bb);
-            then_stmt.generate(ctx)?;
-            if ctx.bb_is_active() {
-              ctx.inst_jump(end_bb);
-            }
+        let id = ctx.next_if_stmt_id();
+        let then_bb = ctx.dfg_bb_create(Some(format!("%if_then_{id}")));
+        let else_bb = else_stmt
+          .as_ref()
+          .map(|_| ctx.dfg_bb_create(Some(format!("%if_else_{id}"))));
+        let end_bb = ctx.dfg_bb_create(Some(format!("%if_end_{id}")));
 
-            ctx.layout_bb_enter(else_bb);
-            else_stmt.generate(ctx)?;
-            if ctx.bb_is_active() {
-              ctx.inst_jump(end_bb);
-            }
-          }
-          None => {
-            ctx.inst_branch(cond, then_bb, end_bb);
-            ctx.layout_bb_enter(then_bb);
-            then_stmt.generate(ctx)?;
-            if ctx.bb_is_active() {
-              ctx.inst_jump(end_bb);
-            }
-          }
-        };
+        ctx.inst_branch(cond, then_bb, else_bb.unwrap_or(end_bb));
 
-        // CAUTION: check if end_bb is still reachable
+        ctx.layout_bb_enter(then_bb);
+        then_stmt.generate(ctx)?;
+        if ctx.bb_is_active() {
+          ctx.inst_jump(end_bb);
+        }
+
+        if let (Some(else_bb), Some(else_stmt)) = (else_bb, else_stmt) {
+          ctx.layout_bb_enter(else_bb);
+          else_stmt.generate(ctx)?;
+          if ctx.bb_is_active() {
+            ctx.inst_jump(end_bb);
+          }
+        }
+
+        // Only attach `end_bb` to Layout if at least one branch can reach it.
         if !ctx.dfg_bb_used_by_empty(end_bb) {
           ctx.layout_bb_enter(end_bb);
         }
