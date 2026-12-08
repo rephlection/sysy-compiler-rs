@@ -87,8 +87,11 @@ fn codegen_branch_and_jump_targets_are_unique_and_defined() {
       );
     } else if let Some(rest) = trimmed.strip_prefix("j\t") {
       referenced_labels.push(rest.trim().to_string());
-    } else if let Some(rest) = trimmed.strip_prefix("bnez\t") {
-      let target = rest.split(',').nth(1).expect("bnez missing target").trim();
+    } else if let Some(rest) = trimmed
+      .strip_prefix("bnez\t")
+      .or_else(|| trimmed.strip_prefix("beqz\t"))
+    {
+      let target = rest.split(',').nth(1).expect("branch missing target").trim();
       referenced_labels.push(target.to_string());
     }
   }

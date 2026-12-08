@@ -62,6 +62,12 @@ impl fmt::Display for BbLabel {
 }
 
 impl<'c> Context<'c> {
+  pub fn label_local(&mut self) -> BbLabel {
+    let label = BbLabel(self.next_bb_id);
+    self.next_bb_id += 1;
+    label
+  }
+
   pub fn label_bb(&mut self, bb: ir::BasicBlock) -> BbLabel {
     *self.bb_labels.entry(bb).or_insert_with(|| {
       let bb_label = BbLabel(self.next_bb_id);
@@ -191,6 +197,10 @@ impl<'c> Context<'c> {
     writeln!(self.out, "\tret").unwrap();
   }
 
+  pub fn asm_beqz(&mut self, reg: RVReg, target: impl fmt::Display) {
+    writeln!(self.out, "\tbeqz\t{reg}, {target}").unwrap();
+  }
+
   pub fn asm_bnez(&mut self, reg: RVReg, target: impl fmt::Display) {
     writeln!(self.out, "\tbnez\t{reg}, {target}").unwrap();
   }
@@ -229,14 +239,22 @@ impl<'c> Context<'c> {
     }
   }
 
+  /// Emits a long-range conditional branch (`beqz reg, skip; j true; skip: j false`).
+  ///
+  /// RV32I B-type branches (`bnez`/`beqz`) only encode a 13-bit signed offset (+-4KB),
+  /// which overflows in large functions. Inverting the condition to skip a single `j`
+  /// keeps `beqz` at an 8-byte offset while both real targets use J-type `j` (+-1MB).
   pub fn emit_branch(
     &mut self,
     reg: RVReg,
     true_target: impl fmt::Display,
     false_target: impl fmt::Display,
   ) {
-    self.asm_bnez(reg, true_target);
-    self.asm_jump(false_target);
+    let skip = self.label_local();
+    self.asm_beqz(reg, skip); // if reg == 0, skip over `j true_target` (always 8 bytes)
+    self.asm_jump(true_target); // reg != 0 -> jump to true_target (+-1MB)
+    self.asm_label(skip);
+    self.asm_jump(false_target); // reg == 0 -> jump to false_target (+-1MB)
   }
 
   pub fn emit_prologue(&mut self) {
