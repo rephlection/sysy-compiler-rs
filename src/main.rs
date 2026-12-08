@@ -1,37 +1,10 @@
-use koopa::back::KoopaGenerator;
 use std::env::args;
 use std::fs;
 
-pub mod backend;
-pub mod frontend;
-
-#[derive(thiserror::Error, Debug)]
-pub enum Error {
-  #[error("IO error: {0}")]
-  Io(#[from] std::io::Error),
-
-  #[error("CLI error: {0}")]
-  Cli(String),
-
-  #[error("parse error: {0}")]
-  Parse(String),
-
-  #[error("undefined symbol: {0}")]
-  UndefinedSymbol(String),
-
-  #[error("duplicate symbol in same scope: {0}")]
-  DuplicateSymbol(String),
-
-  #[error("cannot assign to constant: {0}")]
-  AssignToConst(String),
-
-  #[error("expression is not a compile-time constant")]
-  NonConstExpr,
-
-  #[error("division or modulo by zero in constant expression")]
-  DivByZero,
-}
-pub type Result<T> = std::result::Result<T, Error>;
+use koopa::back::KoopaGenerator;
+use sysy_compiler_rs::{
+  Error, Result, backend_riscv, frontend_irgen, frontend_parse, koopa_to_text,
+};
 
 #[derive(PartialEq)]
 enum Mode {
@@ -41,8 +14,6 @@ enum Mode {
 }
 
 fn main() -> Result<()> {
-  koopa::ir::Type::set_ptr_size(4);
-
   // $0 <mode> <input> -o <output>
   let mut args = args();
   args.next();
@@ -65,32 +36,25 @@ fn main() -> Result<()> {
     .next()
     .ok_or_else(|| Error::Cli("missing output path".into()))?;
 
-  let input = fs::read_to_string(input)?;
-
-  let lexer = frontend::lexer::Lexer::new(&input);
-  let ast = frontend::parser::CompUnitParser::new()
-    .parse(lexer)
-    .map_err(|err| Error::Parse(err.to_string()))?;
+  let src = fs::read_to_string(input)?;
+  let ast = frontend_parse(&src)?;
   if mode == Mode::Debug {
     println!("{:#?}", ast);
   }
 
-  let koopa_ir = frontend::irgen::generate_koopa(&ast)?;
+  let koopa_ir = frontend_irgen(&ast)?;
 
-  if mode == Mode::Debug {
-    let mut text_form_generator = KoopaGenerator::new(Vec::new());
-    text_form_generator.generate_on(&koopa_ir)?;
-    let text_form_ir = String::from_utf8(text_form_generator.writer())
-      .expect("KoopaGenerator output must be valid UTF-8");
-    println!("{text_form_ir}");
-
-    let code = backend::codegen::generate_riscv(&koopa_ir);
-    print!("{code}");
-  } else if mode == Mode::Koopa {
-    KoopaGenerator::from_path(&output)?.generate_on(&koopa_ir)?;
-  } else if mode == Mode::Riscv {
-    let code = backend::codegen::generate_riscv(&koopa_ir);
-    fs::write(output, code)?;
+  match mode {
+    Mode::Debug => {
+      println!("{}", koopa_to_text(&koopa_ir)?);
+      print!("{}", backend_riscv(&koopa_ir));
+    }
+    Mode::Koopa => {
+      KoopaGenerator::from_path(&output)?.generate_on(&koopa_ir)?;
+    }
+    Mode::Riscv => {
+      fs::write(output, backend_riscv(&koopa_ir))?;
+    }
   }
 
   Ok(())
