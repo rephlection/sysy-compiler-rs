@@ -147,8 +147,8 @@ impl Context {
 
 impl Context {
   /// Allocates a new basic block handle in DFG without placing it into Layout.
-  pub fn dfg_bb_create(&mut self, name: &str) -> ir::BasicBlock {
-    self.dfg_mut().new_bb().basic_block(Some(name.into()))
+  pub fn dfg_bb_create(&mut self, name: Option<String>) -> ir::BasicBlock {
+    self.dfg_mut().new_bb().basic_block(name)
   }
 
   /// Creates an `i32` constant value in DFG (constants never enter Layout).
@@ -240,6 +240,7 @@ impl Context {
     self.layout_inst_terminate(inst);
   }
 
+  // branch condition: cond eq.not 0
   pub fn inst_branch(
     &mut self,
     cond: ir::Value,

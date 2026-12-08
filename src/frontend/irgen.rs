@@ -38,7 +38,7 @@ impl KoopaGenerator for ast::FuncDef {
     };
     ctx.func_enter(&self.ident, Vec::new(), func_type);
 
-    let entry = ctx.dfg_bb_create("%entry");
+    let entry = ctx.dfg_bb_create(Some("%entry".into()));
     ctx.layout_bb_enter(entry);
 
     self.block.generate(ctx)?;
@@ -141,11 +141,11 @@ impl KoopaGenerator for ast::Stmt {
         let cond = cond.generate(ctx)?;
 
         let if_stmt_id = ctx.next_if_stmt_id();
-        let then_bb = ctx.dfg_bb_create(&format!("%if-then{}", if_stmt_id));
-        let end_bb = ctx.dfg_bb_create(&format!("%if-end{}", if_stmt_id));
+        let then_bb = ctx.dfg_bb_create(Some(format!("%if_then_{}", if_stmt_id)));
+        let end_bb = ctx.dfg_bb_create(Some(format!("%if_end_{}", if_stmt_id)));
         match else_stmt {
           Some(else_stmt) => {
-            let else_bb = ctx.dfg_bb_create(&format!("%if-else{}", if_stmt_id));
+            let else_bb = ctx.dfg_bb_create(Some(format!("%if_else_{}", if_stmt_id)));
             ctx.inst_branch(cond, then_bb, else_bb);
             ctx.layout_bb_enter(then_bb);
             then_stmt.generate(ctx)?;
@@ -282,24 +282,51 @@ impl KoopaGenerator for ast::Value {
         operand_left,
         operand_right,
         operator,
-      } => {
-        let lhs = operand_left.generate(ctx)?;
-        let rhs = operand_right.generate(ctx)?;
-        match operator.to_koopa_op() {
-          Some(op) => Ok(ctx.inst_binary(op, lhs, rhs)),
-          None => {
-            let zero = ctx.dfg_val_int(0);
-            let lhs_bool = ctx.inst_binary(ir::BinaryOp::NotEq, lhs, zero);
-            let rhs_bool = ctx.inst_binary(ir::BinaryOp::NotEq, rhs, zero);
-            let bit_op = match operator {
-              ast::BinaryOperator::LogiOr => ir::BinaryOp::Or,
-              ast::BinaryOperator::LogiAnd => ir::BinaryOp::And,
-              _ => unreachable!(),
-            };
-            Ok(ctx.inst_binary(bit_op, lhs_bool, rhs_bool))
-          }
+      } => match operator.to_koopa_op() {
+        Some(op) => {
+          let lhs = operand_left.generate(ctx)?;
+          let rhs = operand_right.generate(ctx)?;
+          Ok(ctx.inst_binary(op, lhs, rhs))
         }
-      }
+        None => {
+          let lhs = operand_left.generate(ctx)?;
+          // possible optimization:
+          // if let ir::ValueKind::Integer(_) = ctx.dfg().value(lhs).kind() { ... }
+
+          let res = ctx.inst_alloc(Type::get_i32(), None);
+          let then_bb = ctx.dfg_bb_create(None);
+          let end_bb = ctx.dfg_bb_create(None);
+          match operator {
+            ast::BinaryOperator::LogiOr => {
+              // ir::BinaryOp::Or, res = 1; if lhs == 0: res = (rhs != 0)
+              let one = ctx.dfg_val_int(1);
+              ctx.inst_store(one, res);
+              let neg_cond = lhs;
+              ctx.inst_branch(neg_cond, end_bb, then_bb);
+            }
+            ast::BinaryOperator::LogiAnd => {
+              // ir::BinaryOp::And, res = 0; if lhs != 0: res = (rhs != 0)
+              let zero = ctx.dfg_val_int(0);
+              ctx.inst_store(zero, res);
+              let cond = lhs;
+              ctx.inst_branch(cond, then_bb, end_bb);
+            }
+            _ => unreachable!(),
+          };
+
+          ctx.layout_bb_enter(then_bb);
+          let rhs = operand_right.generate(ctx)?;
+          // if ctx.bb_is_active() { // no ReturnStmt in Value
+          let zero = ctx.dfg_val_int(0);
+          let res_new = ctx.inst_binary(ir::BinaryOp::NotEq, rhs, zero);
+          ctx.inst_store(res_new, res);
+          ctx.inst_jump(end_bb);
+          // }
+
+          ctx.layout_bb_enter(end_bb);
+          Ok(ctx.inst_load(res))
+        }
+      },
     }
   }
 }
