@@ -33,7 +33,7 @@ impl RiscvGenerator for ir::Function {
       return;
     }
 
-    let func_name = func_data.name().trim_start_matches('@');
+    let func_name = ctx.func_name(*self);
     ctx.asm_directive_globl(func_name);
     ctx.asm_label(func_name);
 
@@ -138,7 +138,23 @@ impl RiscvGenerator for ir::Value {
         let jump_target_label = ctx.label_bb(jump.target());
         ctx.asm_jump(jump_target_label);
       }
-      ValueKind::Call(_) => todo!("lv8 call"),
+      ValueKind::Call(call) => {
+        for (idx, &arg) in call.args().iter().enumerate() {
+          if idx < 8 {
+            ctx.emit_load_val(arg, RVReg::ARG_REGS[idx]);
+          } else {
+            ctx.emit_load_val(arg, RVReg::Tmp0);
+            ctx.asm_sw_sp(RVReg::Tmp0, (idx - 8) as i32 * 4);
+          }
+        }
+        ctx.asm_call(ctx.func_name(call.callee()));
+        if !inst_data.ty().is_unit() {
+          ctx.asm_sw_sp(
+            RVReg::Arg0Ret,
+            ctx.stack_slot(*self).expect("return value unallocated"),
+          );
+        }
+      }
       ValueKind::Return(ret) => {
         if let Some(val) = ret.value() {
           ctx.emit_load_val(val, RVReg::Arg0Ret);

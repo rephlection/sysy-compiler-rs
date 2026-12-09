@@ -1,3 +1,4 @@
+use std::cmp::max;
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
@@ -16,6 +17,7 @@ pub struct Context<'c> {
   out: String,
   program: &'c ir::Program,
   func_data: Option<&'c ir::FunctionData>,
+  has_call: bool,
   stack: HashMap<ir::Value, i32>,
   stack_size: i32,
   // store IDs instead of full labels to avoid struct borrow conflict
@@ -33,6 +35,7 @@ impl<'c> Context<'c> {
       out: String::new(),
       program,
       func_data: None,
+      has_call: false,
       stack: HashMap::new(),
       stack_size: 0,
       bb_labels: HashMap::new(),
@@ -85,6 +88,7 @@ impl<'c> Context<'c> {
   pub fn func_enter(&mut self, func: ir::Function) -> &'c ir::FunctionData {
     let data = self.program.func(func);
     self.func_data = Some(data);
+    self.has_call = false;
     self.stack.clear();
     self.stack_size = 0;
     data
@@ -92,9 +96,15 @@ impl<'c> Context<'c> {
 
   pub fn func_exit(&mut self) {
     self.func_data = None;
+    self.has_call = false;
     self.stack.clear();
     self.stack_size = 0;
     self.bb_labels.clear(); // DO NOT reset next_bb_id!
+  }
+
+  pub fn func_name(&self, func: ir::Function) -> &'c str {
+    // Avoid `str::trim_prefix`, which is unavailable in the Rust 1.89 grading toolchain.
+    self.program.func(func).name().trim_start_matches('@')
   }
 }
 
@@ -107,8 +117,23 @@ impl<'c> Context<'c> {
   /// to every instruction that produces a non-unit value, aligning frame size to 16 bytes.
   pub fn stack_alloc_frame(&mut self) {
     let func_data = self.func_data();
-    let mut offset = 0;
 
+    let mut has_call = false;
+    let mut max_call_args = 0;
+
+    for (_, bb_node) in func_data.layout().bbs() {
+      for (&inst, _) in bb_node.insts() {
+        let inst_data = func_data.dfg().value(inst);
+        if let ValueKind::Call(call) = inst_data.kind() {
+          has_call = true;
+          max_call_args = max(max_call_args, call.args().len());
+        }
+      }
+    }
+    self.has_call = has_call;
+    let arg_area = max_call_args.saturating_sub(8) as i32 * 4;
+
+    let mut offset = arg_area;
     for (_, bb_node) in func_data.layout().bbs() {
       for (&inst, _) in bb_node.insts() {
         let inst_data = func_data.dfg().value(inst);
@@ -121,7 +146,8 @@ impl<'c> Context<'c> {
       }
     }
 
-    self.stack_size = (offset + 15) & !15;
+    let total = offset + if has_call { 4 } else { 0 };
+    self.stack_size = (total + 15) & !15;
   }
 
   pub fn stack_slot(&self, val: ir::Value) -> Option<i32> {
@@ -209,6 +235,14 @@ impl<'c> Context<'c> {
     writeln!(self.out, "\tj\t{target}").unwrap();
   }
 
+  pub fn asm_mv(&mut self, rd: RVReg, rs: RVReg) {
+    writeln!(self.out, "\tmv\t{rd}, {rs}").unwrap();
+  }
+
+  pub fn asm_call(&mut self, callee: impl fmt::Display) {
+    writeln!(self.out, "\tcall\t{callee}").unwrap();
+  }
+
   /// Resolves a `sp`-relative offset into `(base_reg, imm12)`, materializing
   /// out-of-range offsets into `t2`.
   fn asm_sp_addr(&mut self, offset: i32) -> (RVReg, i32) {
@@ -232,6 +266,14 @@ impl<'c> Context<'c> {
     let val_data = self.func_data().dfg().value(val);
     match val_data.kind() {
       ValueKind::Integer(int) => self.asm_li(rd, int.value()),
+      ValueKind::FuncArgRef(func_arg_ref) => {
+        let idx = func_arg_ref.index();
+        if idx < 8 {
+          self.asm_mv(rd, RVReg::ARG_REGS[idx]);
+        } else {
+          self.asm_lw_sp(rd, self.stack_size + (idx - 8) as i32 * 4);
+        }
+      }
       _ => {
         let offset = self.stack_slot(val).expect("value has no stack slot");
         self.asm_lw_sp(rd, offset);
@@ -261,9 +303,15 @@ impl<'c> Context<'c> {
     if self.stack_size > 0 {
       self.asm_addi(RVReg::StackPtr, RVReg::StackPtr, -self.stack_size);
     }
+    if self.has_call {
+      self.asm_sw_sp(RVReg::ReturnAddr, self.stack_size - 4);
+    }
   }
 
   pub fn emit_epilogue(&mut self) {
+    if self.has_call {
+      self.asm_lw_sp(RVReg::ReturnAddr, self.stack_size - 4);
+    }
     if self.stack_size > 0 {
       self.asm_addi(RVReg::StackPtr, RVReg::StackPtr, self.stack_size);
     }

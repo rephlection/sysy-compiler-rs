@@ -83,6 +83,17 @@ impl fmt::Debug for RVReg {
 }
 
 impl RVReg {
+  pub const ARG_REGS: [RVReg; 8] = [
+    RVReg::Arg0Ret,
+    RVReg::Arg1Ret,
+    RVReg::Arg2,
+    RVReg::Arg3,
+    RVReg::Arg4,
+    RVReg::Arg5,
+    RVReg::Arg6,
+    RVReg::Arg7,
+  ];
+
   const ORDER: [RVReg; 15] = [
     RVReg::Tmp0,
     RVReg::Tmp1,
