@@ -38,6 +38,12 @@ pub enum Error {
 
   #[error("void type is not allowed here: {0}")]
   InvalidVoidType(String),
+
+  #[error("invalid array dimension: {0}")]
+  InvalidArrayDim(i32),
+
+  #[error("invalid initializer: {0}")]
+  InvalidInitVal(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -37,6 +37,7 @@ pub struct LoopTarget {
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Symbol {
   Const(i32),
+  ConstArray(ir::Value),
   Var(ir::Value),
 }
 
@@ -220,24 +221,40 @@ impl Context {
 // ============================================================================
 
 impl Context {
-  /// Allocates a global `i32` variable in `program` (automatically added to `inst_layout`).
-  /// Uses `zeroinit` when `init == 0` and an integer constant otherwise.
-  pub fn global_alloc_i32(&mut self, init: i32, name: Option<String>) -> ir::Value {
-    let init_val = if init == 0 {
-      self.program.new_value().zero_init(ir::Type::get_i32())
-    } else {
-      self.program.new_value().integer(init)
-    };
-    let global = self.program.new_value().global_alloc(init_val);
+  pub fn global_val_int(&mut self, val: i32) -> ir::Value {
+    self.program.new_value().integer(val)
+  }
+
+  pub fn global_val_zero(&mut self, ty: ir::Type) -> ir::Value {
+    self.program.new_value().zero_init(ty)
+  }
+
+  pub fn global_val_aggregate(&mut self, elems: Vec<ir::Value>) -> ir::Value {
+    self.program.new_value().aggregate(elems)
+  }
+
+  /// Allocates a global variable in `program` (automatically added to `inst_layout`).
+  pub fn global_alloc(&mut self, init: ir::Value, name: Option<String>) -> ir::Value {
+    let global = self.program.new_value().global_alloc(init);
     if let Some(name) = name {
       self.program.set_value_name(global, Some(name));
     }
     global
   }
+
+  /// Allocates a global `i32` variable using `zeroinit` when `init == 0`.
+  pub fn global_alloc_i32(&mut self, init: i32, name: Option<String>) -> ir::Value {
+    let init_val = if init == 0 {
+      self.global_val_zero(ir::Type::get_i32())
+    } else {
+      self.global_val_int(init)
+    };
+    self.global_alloc(init_val, name)
+  }
 }
 
 // ============================================================================
-// `dfg_*`: DFG-only creation (never modifies Layout)
+// `dfg_*`: DFG-only creation & queries (never modifies Layout)
 // ============================================================================
 
 impl Context {
@@ -253,6 +270,15 @@ impl Context {
 
   pub fn dfg_bb_used_by_empty(&self, bb: ir::BasicBlock) -> bool {
     self.dfg().bb(bb).used_by().is_empty()
+  }
+
+  /// Returns the Koopa `Type` of any local or global `ir::Value`.
+  pub fn dfg_val_type(&self, val: ir::Value) -> ir::Type {
+    if val.is_global() {
+      self.program.borrow_value(val).ty().clone()
+    } else {
+      self.dfg().value(val).ty().clone()
+    }
   }
 }
 
@@ -353,6 +379,11 @@ impl Context {
 
   pub fn inst_call(&mut self, callee: ir::Function, args: Vec<ir::Value>) -> ir::Value {
     let inst = self.dfg_mut().new_value().call(callee, args);
+    self.layout_inst_push(inst)
+  }
+
+  pub fn inst_get_elem_ptr(&mut self, src: ir::Value, index: ir::Value) -> ir::Value {
+    let inst = self.dfg_mut().new_value().get_elem_ptr(src, index);
     self.layout_inst_push(inst)
   }
 }

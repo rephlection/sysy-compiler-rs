@@ -1,7 +1,10 @@
 use super::ast;
 use crate::{Error, Result};
 use context::{Context, Symbol};
-use koopa::ir::{self, types::Type};
+use koopa::ir::{
+  self,
+  types::{Type, TypeKind},
+};
 
 pub mod context;
 
@@ -132,6 +135,110 @@ impl KoopaGenerator for ast::Block {
   }
 }
 
+fn eval_dims(dims: &[ast::Value], ctx: &Context) -> Result<Vec<usize>> {
+  dims
+    .iter()
+    .map(|d| {
+      let n = d.eval(ctx)?;
+      if n <= 0 {
+        Err(Error::InvalidArrayDim(n))
+      } else {
+        Ok(n as usize)
+      }
+    })
+    .collect()
+}
+
+/// Builds a Koopa array type from outer-to-inner SysY dimensions.
+/// E.g. `[2, 3, 4]` -> `[[[i32, 4], 3], 2]`.
+fn build_array_type(dims: &[usize]) -> Type {
+  dims
+    .iter()
+    .rev()
+    .fold(Type::get_i32(), |acc, &len| Type::get_array(acc, len))
+}
+
+/// Flattens a SysY brace-enclosed initializer list into row-major order following
+/// SysY sub-array alignment and zero-padding rules (`None` denotes a zero-padded slot).
+fn flatten_init<'a>(list: &'a [ast::InitVal], dims: &[usize]) -> Result<Vec<Option<&'a ast::Value>>> {
+  let total: usize = dims.iter().product();
+  let mut out = Vec::with_capacity(total);
+
+  for item in list {
+    match item {
+      ast::InitVal::Exp(exp) => {
+        if out.len() >= total {
+          return Err(Error::InvalidInitVal("too many initializers".into()));
+        }
+        out.push(Some(exp));
+      }
+      ast::InitVal::List(sub_list) => {
+        // Align nested `{ ... }` to the largest sub-array boundary dividing `out.len()`.
+        let sub_start = (1..dims.len())
+          .find(|&i| {
+            let sub_size: usize = dims[i..].iter().product();
+            out.len() % sub_size == 0
+          })
+          .ok_or_else(|| Error::InvalidInitVal("misaligned nested initializer list".into()))?;
+        let mut sub_flat = flatten_init(sub_list, &dims[sub_start..])?;
+        if out.len() + sub_flat.len() > total {
+          return Err(Error::InvalidInitVal("too many initializers".into()));
+        }
+        out.append(&mut sub_flat);
+      }
+    }
+  }
+
+  out.resize(total, None);
+  Ok(out)
+}
+
+/// Recursively packs flat `i32` constants into nested Koopa `aggregate` / `zeroinit` values.
+fn build_global_array_init(ctx: &mut Context, dims: &[usize], flat: &[i32]) -> ir::Value {
+  if flat.iter().all(|&v| v == 0) {
+    return ctx.global_val_zero(build_array_type(dims));
+  }
+  if dims.len() == 1 {
+    let elems = flat.iter().map(|&v| ctx.global_val_int(v)).collect();
+    ctx.global_val_aggregate(elems)
+  } else {
+    let chunk_size: usize = dims[1..].iter().product();
+    let elems = flat
+      .chunks(chunk_size)
+      .map(|chunk| build_global_array_init(ctx, &dims[1..], chunk))
+      .collect();
+    ctx.global_val_aggregate(elems)
+  }
+}
+
+/// Emits nested `getelemptr` + `store` instructions to initialize a local array on the stack.
+fn emit_local_array_init(ctx: &mut Context, ptr: ir::Value, dims: &[usize], flat: &[ir::Value]) {
+  if dims.len() == 1 {
+    for (i, &val) in flat.iter().enumerate() {
+      let idx = ctx.dfg_val_int(i as i32);
+      let elem_ptr = ctx.inst_get_elem_ptr(ptr, idx);
+      ctx.inst_store(val, elem_ptr);
+    }
+  } else {
+    let chunk_size: usize = dims[1..].iter().product();
+    for (i, chunk) in flat.chunks(chunk_size).enumerate() {
+      let idx = ctx.dfg_val_int(i as i32);
+      let sub_ptr = ctx.inst_get_elem_ptr(ptr, idx);
+      emit_local_array_init(ctx, sub_ptr, &dims[1..], chunk);
+    }
+  }
+}
+
+/// Resolves an `LVal`'s indexed element pointer via repeated `getelemptr`.
+fn gen_lval_ptr(l_val: &ast::LVal, base: ir::Value, ctx: &mut Context) -> Result<ir::Value> {
+  let mut ptr = base;
+  for idx_exp in &l_val.indices {
+    let idx = idx_exp.generate(ctx)?;
+    ptr = ctx.inst_get_elem_ptr(ptr, idx);
+  }
+  Ok(ptr)
+}
+
 impl KoopaGenerator for ast::Decl {
   type T = ();
 
@@ -140,14 +247,41 @@ impl KoopaGenerator for ast::Decl {
       ast::Decl::ConstDecl(const_decl) => match const_decl.b_type {
         ast::VType::Int => {
           for const_def in &const_decl.const_defs {
-            if !const_def.dims.is_empty() {
-              todo!("lv9 const array decl");
+            if const_def.dims.is_empty() {
+              let val = match &const_def.const_init_val {
+                ast::InitVal::Exp(exp) => exp.eval(ctx)?,
+                ast::InitVal::List(_) => {
+                  return Err(Error::InvalidInitVal(
+                    "brace initializer on scalar const".into(),
+                  ));
+                }
+              };
+              ctx.symbol_add(&const_def.ident, Symbol::Const(val))?;
+            } else {
+              let dims = eval_dims(&const_def.dims, ctx)?;
+              let list = match &const_def.const_init_val {
+                ast::InitVal::List(list) => list,
+                ast::InitVal::Exp(_) => {
+                  return Err(Error::InvalidInitVal(
+                    "array const must be initialized with `{...}`".into(),
+                  ));
+                }
+              };
+              let flat: Vec<i32> = flatten_init(list, &dims)?
+                .into_iter()
+                .map(|opt| opt.map_or(Ok(0), |e| e.eval(ctx)))
+                .collect::<Result<_>>()?;
+              let ptr = if ctx.is_global() {
+                let init = build_global_array_init(ctx, &dims, &flat);
+                ctx.global_alloc(init, Some(format!("@{}", const_def.ident)))
+              } else {
+                let alloc = ctx.inst_alloc(build_array_type(&dims), Some(format!("@{}", const_def.ident)));
+                let ir_vals: Vec<ir::Value> = flat.into_iter().map(|v| ctx.dfg_val_int(v)).collect();
+                emit_local_array_init(ctx, alloc, &dims, &ir_vals);
+                alloc
+              };
+              ctx.symbol_add(&const_def.ident, Symbol::ConstArray(ptr))?;
             }
-            let val = match &const_def.const_init_val {
-              ast::InitVal::Exp(exp) => exp.eval(ctx)?,
-              ast::InitVal::List(_) => todo!("lv9 const array init list"),
-            };
-            ctx.symbol_add(&const_def.ident, Symbol::Const(val))?;
           }
         }
         ast::VType::Void => return Err(Error::InvalidVoidType("const declaration".into())),
@@ -155,30 +289,80 @@ impl KoopaGenerator for ast::Decl {
       ast::Decl::VarDecl(var_decl) => match var_decl.b_type {
         ast::VType::Int => {
           for var_def in &var_decl.var_defs {
-            if !var_def.dims.is_empty() {
-              todo!("lv9 var array decl");
-            }
-            if ctx.is_global() {
-              // Global variables require compile-time constant initializers (default 0).
-              let init = match &var_def.init_val {
-                None => 0,
-                Some(ast::InitVal::Exp(exp)) => exp.eval(ctx)?,
-                Some(ast::InitVal::List(_)) => todo!("lv9 global array init list"),
-              };
-              let global = ctx.global_alloc_i32(init, Some(format!("@{}", var_def.ident)));
-              ctx.symbol_add(&var_def.ident, Symbol::Var(global))?;
-            } else {
-              let init_val = match &var_def.init_val {
-                None => None,
-                Some(ast::InitVal::Exp(exp)) => Some(exp.generate(ctx)?),
-                Some(ast::InitVal::List(_)) => todo!("lv9 local array init list"),
-              };
-              let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
-              if let Some(val) = init_val {
-                ctx.inst_store(val, alloc);
+            if var_def.dims.is_empty() {
+              if ctx.is_global() {
+                // Global variables require compile-time constant initializers (default 0).
+                let init = match &var_def.init_val {
+                  None => 0,
+                  Some(ast::InitVal::Exp(exp)) => exp.eval(ctx)?,
+                  Some(ast::InitVal::List(_)) => {
+                    return Err(Error::InvalidInitVal(
+                      "brace initializer on scalar var".into(),
+                    ));
+                  }
+                };
+                let global = ctx.global_alloc_i32(init, Some(format!("@{}", var_def.ident)));
+                ctx.symbol_add(&var_def.ident, Symbol::Var(global))?;
+              } else {
+                let init_val = match &var_def.init_val {
+                  None => None,
+                  Some(ast::InitVal::Exp(exp)) => Some(exp.generate(ctx)?),
+                  Some(ast::InitVal::List(_)) => {
+                    return Err(Error::InvalidInitVal(
+                      "brace initializer on scalar var".into(),
+                    ));
+                  }
+                };
+                let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
+                if let Some(val) = init_val {
+                  ctx.inst_store(val, alloc);
+                }
+                // Uninitialized local variables hold indeterminate values (reading before assignment is UB).
+                ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
               }
-              // Uninitialized local variables hold indeterminate values (reading before assignment is UB).
-              ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
+            } else {
+              let dims = eval_dims(&var_def.dims, ctx)?;
+              let arr_ty = build_array_type(&dims);
+              if ctx.is_global() {
+                let init = match &var_def.init_val {
+                  None => ctx.global_val_zero(arr_ty),
+                  Some(ast::InitVal::List(list)) => {
+                    let flat: Vec<i32> = flatten_init(list, &dims)?
+                      .into_iter()
+                      .map(|opt| opt.map_or(Ok(0), |e| e.eval(ctx)))
+                      .collect::<Result<_>>()?;
+                    build_global_array_init(ctx, &dims, &flat)
+                  }
+                  Some(ast::InitVal::Exp(_)) => {
+                    return Err(Error::InvalidInitVal(
+                      "array var must be initialized with `{...}`".into(),
+                    ));
+                  }
+                };
+                let global = ctx.global_alloc(init, Some(format!("@{}", var_def.ident)));
+                ctx.symbol_add(&var_def.ident, Symbol::Var(global))?;
+              } else {
+                let alloc = ctx.inst_alloc(arr_ty, Some(format!("@{}", var_def.ident)));
+                if let Some(init_val) = &var_def.init_val {
+                  let list = match init_val {
+                    ast::InitVal::List(list) => list,
+                    ast::InitVal::Exp(_) => {
+                      return Err(Error::InvalidInitVal(
+                        "array var must be initialized with `{...}`".into(),
+                      ));
+                    }
+                  };
+                  let ir_vals: Vec<ir::Value> = flatten_init(list, &dims)?
+                    .into_iter()
+                    .map(|opt| match opt {
+                      Some(e) => e.generate(ctx),
+                      None => Ok(ctx.dfg_val_int(0)),
+                    })
+                    .collect::<Result<_>>()?;
+                  emit_local_array_init(ctx, alloc, &dims, &ir_vals);
+                }
+                ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
+              }
             }
           }
         }
@@ -195,16 +379,16 @@ impl KoopaGenerator for ast::Stmt {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Stmt::AssignStmt { l_val, exp } => {
-        if !l_val.indices.is_empty() {
-          todo!("lv9 array element assignment");
-        }
-        let dest = match ctx
+        let base = match ctx
           .symbol_get(&l_val.ident)
           .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
         {
           Symbol::Var(value) => value,
-          Symbol::Const(_) => return Err(Error::AssignToConst(l_val.ident.clone())),
+          Symbol::Const(_) | Symbol::ConstArray(_) => {
+            return Err(Error::AssignToConst(l_val.ident.clone()));
+          }
         };
+        let dest = gen_lval_ptr(l_val, base, ctx)?;
         let val = exp.generate(ctx)?;
         ctx.inst_store(val, dest);
       }
@@ -301,14 +485,14 @@ impl ConstEval for ast::Value {
       ast::Value::ConstExp(val) => Ok(*val),
       ast::Value::LVal(l_val) => {
         if !l_val.indices.is_empty() {
-          todo!("lv9 const array element eval");
+          return Err(Error::NonConstExpr);
         }
         match ctx
           .symbol_get(&l_val.ident)
           .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
         {
           Symbol::Const(val) => Ok(val),
-          Symbol::Var(_) => Err(Error::NonConstExpr),
+          Symbol::Var(_) | Symbol::ConstArray(_) => Err(Error::NonConstExpr),
         }
       }
       ast::Value::UnaryExp { operand, operator } => {
@@ -378,18 +562,23 @@ impl KoopaGenerator for ast::Value {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Value::ConstExp(val) => Ok(ctx.dfg_val_int(*val)),
-      ast::Value::LVal(l_val) => {
-        if !l_val.indices.is_empty() {
-          todo!("lv9 array element load");
+      ast::Value::LVal(l_val) => match ctx
+        .symbol_get(&l_val.ident)
+        .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+      {
+        Symbol::Const(val) => Ok(ctx.dfg_val_int(val)),
+        Symbol::Var(base) | Symbol::ConstArray(base) => {
+          let ptr = gen_lval_ptr(l_val, base, ctx)?;
+          match ctx.dfg_val_type(ptr).kind() {
+            TypeKind::Pointer(inner) if matches!(inner.kind(), TypeKind::Array(..)) => {
+              // Array-to-pointer decay (e.g. passing an array or sub-array to a function).
+              let zero = ctx.dfg_val_int(0);
+              Ok(ctx.inst_get_elem_ptr(ptr, zero))
+            }
+            _ => Ok(ctx.inst_load(ptr)),
+          }
         }
-        match ctx
-          .symbol_get(&l_val.ident)
-          .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
-        {
-          Symbol::Const(val) => Ok(ctx.dfg_val_int(val)),
-          Symbol::Var(alloc) => Ok(ctx.inst_load(alloc)),
-        }
-      }
+      },
       ast::Value::UnaryExp { operand, operator } => {
         let val = operand.generate(ctx)?;
         match operator {
