@@ -65,10 +65,12 @@ FuncDef: ast::FuncDef = {
 }
 
 /// FuncFParams ::= FuncFParam {"," FuncFParam};
-/// FuncFParam  ::= BType IDENT;
+/// FuncFParam  ::= BType IDENT ["[" "]" {"[" ConstExp "]"}];
 FuncFParams: Vec<ast::FuncFParam> = Comma0<FuncFParam>;
 FuncFParam: ast::FuncFParam = {
-  <b_type: VType> <ident: "IDENT"> => ast::FuncFParam { <> },
+  <b_type: VType> <ident: "IDENT"> <dims: ("[" "]" <("[" <ConstExp> "]")*>)?> => {
+    ast::FuncFParam { <> }
+  }
 }
 
 /// Block         ::= "{" {BlockItem} "}";

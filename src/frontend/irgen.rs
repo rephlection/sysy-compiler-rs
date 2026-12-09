@@ -76,9 +76,18 @@ impl KoopaGenerator for ast::FuncDef {
     let params = self
       .func_f_params
       .iter()
-      .map(|param| match param.b_type {
-        ast::VType::Int => Ok((Some(format!("@{}", param.ident)), ir::Type::get_i32())),
-        ast::VType::Void => Err(Error::InvalidVoidType(param.ident.clone())),
+      .map(|param| {
+        if param.b_type == ast::VType::Void {
+          return Err(Error::InvalidVoidType(param.ident.clone()));
+        }
+        let ty = match &param.dims {
+          None => Type::get_i32(),
+          Some(dims) => {
+            let dims = eval_dims(dims, ctx)?;
+            Type::get_pointer(build_array_type(&dims))
+          }
+        };
+        Ok((Some(format!("@{}", param.ident)), ty))
       })
       .collect::<Result<Vec<_>>>()?;
     ctx.func_enter(&self.ident, params, func_type)?;
@@ -88,10 +97,7 @@ impl KoopaGenerator for ast::FuncDef {
 
     ctx.scope_in();
     for (ir_param, ast_param) in ctx.func_params().into_iter().zip(&self.func_f_params) {
-      let ty = match ast_param.b_type {
-        ast::VType::Int => Type::get_i32(),
-        ast::VType::Void => return Err(Error::InvalidVoidType(ast_param.ident.clone())),
-      };
+      let ty = ctx.dfg_val_type(ir_param);
       let alloc = ctx.inst_alloc(ty, Some(format!("%{}", ast_param.ident)));
       ctx.inst_store(ir_param, alloc);
       ctx.symbol_add(&ast_param.ident, Symbol::Var(alloc))?;
@@ -229,10 +235,25 @@ fn emit_local_array_init(ctx: &mut Context, ptr: ir::Value, dims: &[usize], flat
   }
 }
 
-/// Resolves an `LVal`'s indexed element pointer via repeated `getelemptr`.
+/// Resolves an `LVal`'s indexed element pointer.
+///
+/// Array parameters live in local pointer slots (`**T`), so when indexed their first
+/// subscript loads `*T` and advances with `getptr`; subsequent subscripts (and all
+/// subscripts on regular arrays) use `getelemptr`.
 fn gen_lval_ptr(l_val: &ast::LVal, base: ir::Value, ctx: &mut Context) -> Result<ir::Value> {
   let mut ptr = base;
-  for idx_exp in &l_val.indices {
+  let mut indices = l_val.indices.iter();
+
+  if let TypeKind::Pointer(inner) = ctx.dfg_val_type(base).kind() // unwrap slot pointer (*T -> T)
+    && let TypeKind::Pointer(_) = inner.kind() // keep only array-param slots (**T); skips scalars & regular arrays
+    && let Some(first_idx_exp) = indices.next() // keep only indexed accesses (p[i]...); skips bare `p` forwarding
+  {
+    ptr = ctx.inst_load(base);
+    let idx = first_idx_exp.generate(ctx)?;
+    ptr = ctx.inst_get_ptr(ptr, idx);
+  }
+
+  for idx_exp in indices {
     let idx = idx_exp.generate(ctx)?;
     ptr = ctx.inst_get_elem_ptr(ptr, idx);
   }

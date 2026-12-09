@@ -27,6 +27,9 @@ pub enum VType {
 pub struct FuncFParam {
   pub b_type: VType,
   pub ident: String,
+  /// `None` for scalar `int x`; `Some(dims)` for array parameter `int a[][d1]...`
+  /// where `dims` stores the inner dimensions after the omitted first `[]`.
+  pub dims: Option<Vec<Value>>,
 }
 
 #[derive(Debug)]

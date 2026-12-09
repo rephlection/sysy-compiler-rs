@@ -382,6 +382,11 @@ impl Context {
     self.layout_inst_push(inst)
   }
 
+  pub fn inst_get_ptr(&mut self, src: ir::Value, index: ir::Value) -> ir::Value {
+    let inst = self.dfg_mut().new_value().get_ptr(src, index);
+    self.layout_inst_push(inst)
+  }
+
   pub fn inst_get_elem_ptr(&mut self, src: ir::Value, index: ir::Value) -> ir::Value {
     let inst = self.dfg_mut().new_value().get_elem_ptr(src, index);
     self.layout_inst_push(inst)
