@@ -160,12 +160,28 @@ impl<'c> Context<'c> {
 // ============================================================================
 
 impl<'c> Context<'c> {
+  pub fn asm_directive_data(&mut self) {
+    writeln!(self.out, "\t.data").unwrap();
+  }
+
   pub fn asm_directive_text(&mut self) {
     writeln!(self.out, "\t.text").unwrap();
   }
 
   pub fn asm_directive_globl(&mut self, symbol: &str) {
     writeln!(self.out, "\t.globl {symbol}").unwrap();
+  }
+
+  pub fn asm_word(&mut self, val: i32) {
+    writeln!(self.out, "\t.word {val}").unwrap();
+  }
+
+  pub fn asm_zero(&mut self, bytes: usize) {
+    writeln!(self.out, "\t.zero {bytes}").unwrap();
+  }
+
+  pub fn asm_la(&mut self, rd: RVReg, symbol: impl fmt::Display) {
+    writeln!(self.out, "\tla\t{rd}, {symbol}").unwrap();
   }
 
   pub fn asm_label(&mut self, label: impl fmt::Display) {
@@ -261,6 +277,46 @@ impl<'c> Context<'c> {
 // ============================================================================
 
 impl<'c> Context<'c> {
+  /// Emits `.globl`, label, and `.word`/`.zero` initializer for a `GlobalAlloc`.
+  pub fn emit_global_alloc(&mut self, global: ir::Value) {
+    let (name, init) = {
+      let data = self.program.borrow_value(global);
+      let name = data
+        .name()
+        .as_deref()
+        .expect("global alloc must be named")
+        .trim_start_matches('@')
+        .to_string();
+      let init = match data.kind() {
+        ValueKind::GlobalAlloc(alloc) => alloc.init(),
+        other => unreachable!("expected GlobalAlloc, got {other:?}"),
+      };
+      (name, init)
+    };
+
+    self.asm_directive_globl(&name);
+    self.asm_label(&name);
+
+    let init_data = self.program.borrow_value(init);
+    match init_data.kind() {
+      ValueKind::Integer(int) => writeln!(self.out, "\t.word {}", int.value()).unwrap(),
+      ValueKind::ZeroInit(_) => writeln!(self.out, "\t.zero {}", init_data.ty().size()).unwrap(),
+      ValueKind::Aggregate(_) => todo!("lv9 aggregate global init"),
+      other => unreachable!("unexpected global initializer: {other:?}"),
+    }
+  }
+
+  /// Loads the address of a global variable into `rd` via `la` (zero allocation via disjoint borrows).
+  pub fn emit_la_global(&mut self, rd: RVReg, global: ir::Value) {
+    let data = self.program.borrow_value(global);
+    let name = data
+      .name()
+      .as_deref()
+      .expect("global value must be named")
+      .trim_start_matches('@');
+    writeln!(self.out, "\tla\t{rd}, {name}").unwrap();
+  }
+
   /// Loads any Koopa `Value` (integer constant or stack-allocated result) into `rd`.
   pub fn emit_load_val(&mut self, val: ir::Value, rd: RVReg) {
     let val_data = self.func_data().dfg().value(val);

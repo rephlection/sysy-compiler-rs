@@ -18,6 +18,12 @@ trait RiscvGenerator {
 
 impl RiscvGenerator for ir::Program {
   fn generate(&self, ctx: &mut Context) {
+    if !self.inst_layout().is_empty() {
+      ctx.asm_directive_data();
+      for &global in self.inst_layout() {
+        ctx.emit_global_alloc(global);
+      }
+    }
     ctx.asm_directive_text();
     for &func in self.func_layout() {
       func.generate(ctx);
@@ -70,19 +76,29 @@ impl RiscvGenerator for ir::Value {
       }
       ValueKind::Alloc(_) => {}
       ValueKind::Load(load) => {
-        let src = ctx
-          .stack_slot(load.src())
-          .expect("load src has no stack slot");
+        if load.src().is_global() {
+          ctx.emit_la_global(RVReg::Tmp1, load.src());
+          ctx.asm_lw(RVReg::Tmp0, 0, RVReg::Tmp1);
+        } else {
+          let src = ctx
+            .stack_slot(load.src())
+            .expect("load src has no stack slot");
+          ctx.asm_lw_sp(RVReg::Tmp0, src);
+        }
         let dest = ctx.stack_slot(*self).expect("load dest has no stack slot");
-        ctx.asm_lw_sp(RVReg::Tmp0, src);
         ctx.asm_sw_sp(RVReg::Tmp0, dest);
       }
       ValueKind::Store(store) => {
         ctx.emit_load_val(store.value(), RVReg::Tmp0);
-        let dest = ctx
-          .stack_slot(store.dest())
-          .expect("store dest has no stack slot");
-        ctx.asm_sw_sp(RVReg::Tmp0, dest);
+        if store.dest().is_global() {
+          ctx.emit_la_global(RVReg::Tmp1, store.dest());
+          ctx.asm_sw(RVReg::Tmp0, 0, RVReg::Tmp1);
+        } else {
+          let dest = ctx
+            .stack_slot(store.dest())
+            .expect("store dest has no stack slot");
+          ctx.asm_sw_sp(RVReg::Tmp0, dest);
+        }
       }
       ValueKind::GetPtr(_) => todo!("lv9 getptr"),
       ValueKind::GetElemPtr(_) => todo!("lv9 getelemptr"),
