@@ -35,6 +35,9 @@ pub enum Error {
 
   #[error("continue outside while loop")]
   ContinueOutsideLoop,
+
+  #[error("void type is not allowed here: {0}")]
+  InvalidVoidType(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

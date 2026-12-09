@@ -6,25 +6,26 @@ pub struct CompUnit {
 #[derive(Debug)]
 pub enum CompUnitItem {
   FuncDef(FuncDef),
+  Decl(Decl),
 }
 
 #[derive(Debug)]
 pub struct FuncDef {
-  pub func_type: FuncType,
+  pub func_type: VType,
   pub func_f_params: Vec<FuncFParam>,
   pub ident: String,
   pub block: Block,
 }
 
-#[derive(Debug)]
-pub enum FuncType {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VType {
   Void,
   Int,
 }
 
 #[derive(Debug)]
 pub struct FuncFParam {
-  pub b_type: BType,
+  pub b_type: VType,
   pub ident: String,
 }
 
@@ -47,13 +48,8 @@ pub enum Decl {
 
 #[derive(Debug)]
 pub struct ConstDecl {
-  pub b_type: BType,
+  pub b_type: VType,
   pub const_defs: Vec<ConstDef>,
-}
-
-#[derive(Debug)]
-pub enum BType {
-  Int,
 }
 
 #[derive(Debug)]
@@ -64,7 +60,7 @@ pub struct ConstDef {
 
 #[derive(Debug)]
 pub struct VarDecl {
-  pub b_type: BType,
+  pub b_type: VType,
   pub var_defs: Vec<VarDef>,
 }
 

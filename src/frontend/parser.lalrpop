@@ -48,32 +48,27 @@ extern {
   }
 }
 
-/// CompUnit    ::= [CompUnit] FuncDef;
+/// CompUnit ::= [CompUnit] (Decl | FuncDef);
 pub CompUnit: ast::CompUnit = {
   <comp_unit_items: CompUnitItem+> => ast::CompUnit { <> },
 }
 CompUnitItem: ast::CompUnitItem = {
   <func_def: FuncDef> => ast::CompUnitItem::FuncDef(<>),
+  <decl: Decl> => ast::CompUnitItem::Decl(<>),
 };
 
 /// FuncDef     ::= FuncType IDENT "(" [FuncFParams] ")" Block;
 FuncDef: ast::FuncDef = {
-  <func_type: FuncType> <ident: "IDENT"> "(" <func_f_params: FuncFParams> ")" <block: Block> => {
+  <func_type: VType> <ident: "IDENT"> "(" <func_f_params: FuncFParams> ")" <block: Block> => {
     ast::FuncDef { <> }
   }
-}
-
-/// FuncType    ::= "void" | "int";
-FuncType: ast::FuncType = {
-  "void" => ast::FuncType::Void,
-  "int" => ast::FuncType::Int,
 }
 
 /// FuncFParams ::= FuncFParam {"," FuncFParam};
 /// FuncFParam  ::= BType IDENT;
 FuncFParams: Vec<ast::FuncFParam> = Comma0<FuncFParam>;
 FuncFParam: ast::FuncFParam = {
-  <b_type: BType> <ident: "IDENT"> => ast::FuncFParam { <> },
+  <b_type: VType> <ident: "IDENT"> => ast::FuncFParam { <> },
 }
 
 /// Block         ::= "{" {BlockItem} "}";
@@ -95,12 +90,16 @@ Decl: ast::Decl = {
 
 /// ConstDecl     ::= "const" BType ConstDef {"," ConstDef} ";";
 ConstDecl: ast::ConstDecl = {
-  "const" <b_type: BType> <const_defs: ConstDefs> ";" => ast::ConstDecl { <> },
+  "const" <b_type: VType> <const_defs: ConstDefs> ";" => ast::ConstDecl { <> },
 }
 
+/// FuncType      ::= "void" | "int";
 /// BType         ::= "int";
-BType: ast::BType = {
-  "int" => ast::BType::Int,
+// Unified as VType to keep CompUnitItem ::= Decl | FuncDef LR(1) conflict-free;
+// void variables/parameters are rejected during irgen.
+VType: ast::VType = {
+  "void" => ast::VType::Void,
+  "int" => ast::VType::Int,
 }
 
 /// ConstDef      ::= IDENT "=" ConstInitVal;
@@ -116,7 +115,7 @@ ConstInitVal: ast::Value = {
 
 /// VarDecl       ::= BType VarDef {"," VarDef} ";";
 VarDecl: ast::VarDecl = {
-  <b_type: BType> <var_defs: VarDefs> ";" => ast::VarDecl { <> },
+  <b_type: VType> <var_defs: VarDefs> ";" => ast::VarDecl { <> },
 }
 
 /// VarDef        ::= IDENT | IDENT "=" InitVal;

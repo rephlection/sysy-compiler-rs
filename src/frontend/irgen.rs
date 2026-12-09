@@ -21,13 +21,41 @@ trait ConstEval {
   fn eval(&self, ctx: &Context) -> Result<i32>;
 }
 
+impl ast::CompUnit {
+  fn decl_lib_funs(&self, ctx: &mut Context) {
+    let lib_funcs = [
+      ("getint", vec![], Type::get_i32()),
+      ("getch", vec![], Type::get_i32()),
+      (
+        "getarray",
+        vec![Type::get_pointer(Type::get_i32())],
+        Type::get_i32(),
+      ),
+      ("putint", vec![Type::get_i32()], Type::get_unit()),
+      ("putch", vec![Type::get_i32()], Type::get_unit()),
+      (
+        "putarray",
+        vec![Type::get_i32(), Type::get_pointer(Type::get_i32())],
+        Type::get_unit(),
+      ),
+      ("starttime", vec![], Type::get_unit()),
+      ("stoptime", vec![], Type::get_unit()),
+    ];
+    for (name, params, ret_ty) in lib_funcs {
+      ctx.func_decl(name, params, ret_ty);
+    }
+  }
+}
+
 impl KoopaGenerator for ast::CompUnit {
   type T = ();
 
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
+    self.decl_lib_funs(ctx);
     for comp_unit_item in &self.comp_unit_items {
       match comp_unit_item {
         ast::CompUnitItem::FuncDef(func_def) => func_def.generate(ctx)?,
+        ast::CompUnitItem::Decl(decl) => decl.generate(ctx)?,
       }
     }
     Ok(())
@@ -39,16 +67,17 @@ impl KoopaGenerator for ast::FuncDef {
 
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     let func_type = match self.func_type {
-      ast::FuncType::Int => Type::get_i32(),
-      ast::FuncType::Void => Type::get_unit(),
+      ast::VType::Int => Type::get_i32(),
+      ast::VType::Void => Type::get_unit(),
     };
     let params = self
       .func_f_params
       .iter()
       .map(|param| match param.b_type {
-        ast::BType::Int => (Some(format!("@{}", param.ident)), ir::Type::get_i32()),
+        ast::VType::Int => Ok((Some(format!("@{}", param.ident)), ir::Type::get_i32())),
+        ast::VType::Void => Err(Error::InvalidVoidType(param.ident.clone())),
       })
-      .collect();
+      .collect::<Result<Vec<_>>>()?;
     ctx.func_enter(&self.ident, params, func_type)?;
 
     let entry = ctx.dfg_bb_create(Some("%entry".into()));
@@ -57,7 +86,8 @@ impl KoopaGenerator for ast::FuncDef {
     ctx.scope_in();
     for (ir_param, ast_param) in ctx.func_params().into_iter().zip(&self.func_f_params) {
       let ty = match ast_param.b_type {
-        ast::BType::Int => Type::get_i32(),
+        ast::VType::Int => Type::get_i32(),
+        ast::VType::Void => return Err(Error::InvalidVoidType(ast_param.ident.clone())),
       };
       let alloc = ctx.inst_alloc(ty, Some(format!("%{}", ast_param.ident)));
       ctx.inst_store(ir_param, alloc);
@@ -70,11 +100,11 @@ impl KoopaGenerator for ast::FuncDef {
     // Ensure the last reachable basic block ends with a terminator.
     if ctx.bb_is_active() {
       match self.func_type {
-        ast::FuncType::Int => {
+        ast::VType::Int => {
           let zero = ctx.dfg_val_int(0);
           ctx.inst_ret(Some(zero));
         }
-        ast::FuncType::Void => {
+        ast::VType::Void => {
           ctx.inst_ret(None);
         }
       }
@@ -108,29 +138,43 @@ impl KoopaGenerator for ast::Decl {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Decl::ConstDecl(const_decl) => match const_decl.b_type {
-        ast::BType::Int => {
+        ast::VType::Int => {
           for const_def in &const_decl.const_defs {
             let val = const_def.const_init_val.eval(ctx)?;
             ctx.symbol_add(&const_def.ident, Symbol::Const(val))?;
           }
         }
+        ast::VType::Void => return Err(Error::InvalidVoidType("const declaration".into())),
       },
       ast::Decl::VarDecl(var_decl) => match var_decl.b_type {
-        ast::BType::Int => {
+        ast::VType::Int => {
           for var_def in &var_decl.var_defs {
-            let init_val = var_def
-              .init_val
-              .as_ref()
-              .map(|exp| exp.generate(ctx))
-              .transpose()?;
-            let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
-            if let Some(val) = init_val {
-              ctx.inst_store(val, alloc);
+            if ctx.is_global() {
+              // Global variables require compile-time constant initializers (default 0).
+              let init = var_def
+                .init_val
+                .as_ref()
+                .map(|exp| exp.eval(ctx))
+                .transpose()?
+                .unwrap_or(0);
+              let global = ctx.global_alloc_i32(init, Some(format!("@{}", var_def.ident)));
+              ctx.symbol_add(&var_def.ident, Symbol::Var(global))?;
+            } else {
+              let init_val = var_def
+                .init_val
+                .as_ref()
+                .map(|exp| exp.generate(ctx))
+                .transpose()?;
+              let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
+              if let Some(val) = init_val {
+                ctx.inst_store(val, alloc);
+              }
+              // Uninitialized local variables hold indeterminate values (reading before assignment is UB).
+              ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
             }
-            // Uninitialized local variables hold indeterminate values (reading before assignment is UB).
-            ctx.symbol_add(&var_def.ident, Symbol::Var(alloc))?;
           }
         }
+        ast::VType::Void => return Err(Error::InvalidVoidType("var declaration".into())),
       },
     }
     Ok(())

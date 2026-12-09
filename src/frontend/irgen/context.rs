@@ -10,6 +10,7 @@ use koopa::ir::{self, builder_traits::*, dfg::DataFlowGraph, layout::Layout};
 /// - `scope_*`: lexical scope stack (frontend only).
 /// - `symbol_*`: symbol table lookup/insertion (frontend only).
 /// - `func_*`: function lifecycle in `program`.
+/// - `global_*`: global variable allocations in `program`.
 /// - `dfg_*`: DFG-only creation (entities/constants, not placed into Layout).
 /// - `layout_*`: Layout-only placement (ordering BBs/instructions in CFG).
 /// - `inst_*`: high-level instruction emission (DFG create + Layout insert).
@@ -55,6 +56,11 @@ impl Context {
       while_stmt_cnt: 0,
       loop_targets: vec![],
     }
+  }
+
+  /// Returns whether we are currently outside any function (at global scope).
+  pub fn is_global(&self) -> bool {
+    self.function.is_none()
   }
 
   /// Returns whether the current basic block is still open for emitting instructions.
@@ -174,6 +180,18 @@ impl Context {
     }
   }
 
+  pub fn func_decl(
+    &mut self,
+    name: &str,
+    params_ty: Vec<ir::Type>,
+    ret_ty: ir::Type,
+  ) -> ir::Function {
+    let func_data = ir::FunctionData::new_decl(format!("@{name}"), params_ty, ret_ty);
+    let func = self.program.new_func(func_data);
+    self.funcs.insert(name.to_string(), func);
+    func
+  }
+
   /// Leaves the current function, clearing both active function and basic block cursors.
   pub fn func_exit(&mut self) {
     self.function = None;
@@ -194,6 +212,27 @@ impl Context {
       .func(self.function.expect("not in a function"))
       .params()
       .to_vec()
+  }
+}
+
+// ============================================================================
+// `global_*`: global allocations in `program`
+// ============================================================================
+
+impl Context {
+  /// Allocates a global `i32` variable in `program` (automatically added to `inst_layout`).
+  /// Uses `zeroinit` when `init == 0` and an integer constant otherwise.
+  pub fn global_alloc_i32(&mut self, init: i32, name: Option<String>) -> ir::Value {
+    let init_val = if init == 0 {
+      self.program.new_value().zero_init(ir::Type::get_i32())
+    } else {
+      self.program.new_value().integer(init)
+    };
+    let global = self.program.new_value().global_alloc(init_val);
+    if let Some(name) = name {
+      self.program.set_value_name(global, Some(name));
+    }
+    global
   }
 }
 
