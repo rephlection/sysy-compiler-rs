@@ -10,6 +10,7 @@ extern {
 
   enum Token {
     "int" => Token::KeywordInt,
+    "void" => Token::KeywordVoid,
     "return" => Token::KeywordReturn,
     "const" => Token::KeywordConst,
     "if" => Token::KeywordIf,
@@ -47,21 +48,32 @@ extern {
   }
 }
 
-/// CompUnit    ::= FuncDef;
+/// CompUnit    ::= [CompUnit] FuncDef;
 pub CompUnit: ast::CompUnit = {
-  <func_def: FuncDef> => ast::CompUnit { <> }
+  <comp_unit_items: CompUnitItem+> => ast::CompUnit { <> },
+}
+CompUnitItem: ast::CompUnitItem = {
+  <func_def: FuncDef> => ast::CompUnitItem::FuncDef(<>),
 };
 
-/// FuncDef     ::= FuncType IDENT "(" ")" Block;
+/// FuncDef     ::= FuncType IDENT "(" [FuncFParams] ")" Block;
 FuncDef: ast::FuncDef = {
-  <func_type: FuncType> <ident: "IDENT"> "(" ")" <block: Block> => {
+  <func_type: FuncType> <ident: "IDENT"> "(" <func_f_params: FuncFParams> ")" <block: Block> => {
     ast::FuncDef { <> }
   }
 }
 
-/// FuncType    ::= "int";
+/// FuncType    ::= "void" | "int";
 FuncType: ast::FuncType = {
-  "int" => ast::FuncType::Int
+  "void" => ast::FuncType::Void,
+  "int" => ast::FuncType::Int,
+}
+
+/// FuncFParams ::= FuncFParam {"," FuncFParam};
+/// FuncFParam  ::= BType IDENT;
+FuncFParams: Vec<ast::FuncFParam> = Comma0<FuncFParam>;
+FuncFParam: ast::FuncFParam = {
+  <b_type: BType> <ident: "IDENT"> => ast::FuncFParam { <> },
 }
 
 /// Block         ::= "{" {BlockItem} "}";
@@ -92,7 +104,7 @@ BType: ast::BType = {
 }
 
 /// ConstDef      ::= IDENT "=" ConstInitVal;
-ConstDefs: Vec<ast::ConstDef> = Comma<ConstDef>;
+ConstDefs: Vec<ast::ConstDef> = Comma1<ConstDef>;
 ConstDef: ast::ConstDef = {
   <ident: "IDENT"> "=" <const_init_val: ConstInitVal> => ast::ConstDef { <> },
 }
@@ -108,7 +120,7 @@ VarDecl: ast::VarDecl = {
 }
 
 /// VarDef        ::= IDENT | IDENT "=" InitVal;
-VarDefs: Vec<ast::VarDef> = Comma<VarDef>;
+VarDefs: Vec<ast::VarDef> = Comma1<VarDef>;
 VarDef: ast::VarDef = {
   <ident: "IDENT"> <init_val: ("=" <InitVal>)?> => ast::VarDef { ident, init_val },
 }
@@ -279,7 +291,7 @@ MulExp: ast::Value = {
   },
 }
 
-/// UnaryExp    ::= PrimaryExp | UnaryOp UnaryExp;
+/// UnaryExp    ::= PrimaryExp | UnaryOp UnaryExp | IDENT "(" [FuncRParams] ")";
 /// UnaryOp     ::= "+" | "-" | "!";
 UnaryExp: ast::Value = {
   <primary_exp: PrimaryExp> => <>,
@@ -295,6 +307,16 @@ UnaryExp: ast::Value = {
     operand: Box::new(unary_exp),
     operator: ast::UnaryOperator::LogiNot,
   },
+  <func_call: FuncCall> => <>,
+}
+
+FuncCall: ast::Value = {
+  <ident: "IDENT"> "(" <func_r_params: FuncRParams> ")" => ast::Value::FuncCall { <> }
+}
+/// FuncRParams ::= Exp {"," Exp};
+FuncRParams: Vec<ast::FuncRParam> = Comma0<FuncRParam>;
+FuncRParam: ast::FuncRParam = {
+  <exp: Exp> => ast::FuncRParam { <> }
 }
 
 /// PrimaryExp    ::= "(" Exp ")" | LVal | Number;
@@ -320,12 +342,10 @@ IntConst: i32 = {
   <hex: "HEX"> => <>,
 }
 
-Comma<T>: Vec<T> = {
-  <mut v: (<T> ",")*> <e:T?> => match e {
-    None => v,
-    Some(e) => {
-      v.push(e);
-      v
-    }
-  }
+Comma1<T>: Vec<T> = {
+  <mut v: (<T> ",")*> <e:T> => { v.push(e); v }
+}
+
+Comma0<T>: Vec<T> = {
+  <v: Comma1<T>?> => v.unwrap_or_default(),
 }

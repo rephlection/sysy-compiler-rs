@@ -25,7 +25,12 @@ impl KoopaGenerator for ast::CompUnit {
   type T = ();
 
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
-    self.func_def.generate(ctx)
+    for comp_unit_item in &self.comp_unit_items {
+      match comp_unit_item {
+        ast::CompUnitItem::FuncDef(func_def) => func_def.generate(ctx)?,
+      }
+    }
+    Ok(())
   }
 }
 
@@ -35,18 +40,44 @@ impl KoopaGenerator for ast::FuncDef {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     let func_type = match self.func_type {
       ast::FuncType::Int => Type::get_i32(),
+      ast::FuncType::Void => Type::get_unit(),
     };
-    ctx.func_enter(&self.ident, Vec::new(), func_type);
+    let params = self
+      .func_f_params
+      .iter()
+      .map(|param| match param.b_type {
+        ast::BType::Int => (Some(format!("@{}", param.ident)), ir::Type::get_i32()),
+      })
+      .collect();
+    ctx.func_enter(&self.ident, params, func_type)?;
 
     let entry = ctx.dfg_bb_create(Some("%entry".into()));
     ctx.layout_bb_enter(entry);
 
+    ctx.scope_in();
+    for (ir_param, ast_param) in ctx.func_params().into_iter().zip(&self.func_f_params) {
+      let ty = match ast_param.b_type {
+        ast::BType::Int => Type::get_i32(),
+      };
+      let alloc = ctx.inst_alloc(ty, Some(format!("%{}", ast_param.ident)));
+      ctx.inst_store(ir_param, alloc);
+      ctx.symbol_add(&ast_param.ident, Symbol::Var(alloc))?;
+    }
+
     self.block.generate(ctx)?;
+    ctx.scope_out();
 
     // Ensure the last reachable basic block ends with a terminator.
     if ctx.bb_is_active() {
-      let zero = ctx.dfg_val_int(0);
-      ctx.inst_ret(Some(zero));
+      match self.func_type {
+        ast::FuncType::Int => {
+          let zero = ctx.dfg_val_int(0);
+          ctx.inst_ret(Some(zero));
+        }
+        ast::FuncType::Void => {
+          ctx.inst_ret(None);
+        }
+      }
     }
 
     ctx.func_exit();
@@ -58,7 +89,6 @@ impl KoopaGenerator for ast::Block {
   type T = ();
 
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
-    ctx.scope_in();
     for block_item in &self.block_items {
       if !ctx.bb_is_active() {
         break;
@@ -68,7 +98,6 @@ impl KoopaGenerator for ast::Block {
         ast::BlockItem::Stmt(stmt) => stmt.generate(ctx)?,
       }
     }
-    ctx.scope_out();
     Ok(())
   }
 }
@@ -201,7 +230,11 @@ impl KoopaGenerator for ast::Stmt {
           .cond_bb;
         ctx.inst_jump(target);
       }
-      ast::Stmt::BlockStmt { block } => block.generate(ctx)?,
+      ast::Stmt::BlockStmt { block } => {
+        ctx.scope_in();
+        block.generate(ctx)?;
+        ctx.scope_out();
+      }
     }
     Ok(())
   }
@@ -274,6 +307,7 @@ impl ConstEval for ast::Value {
           ast::BinaryOperator::LogiAnd | ast::BinaryOperator::LogiOr => unreachable!(),
         })
       }
+      ast::Value::FuncCall { .. } => Err(Error::NonConstExpr),
     }
   }
 }
@@ -354,6 +388,17 @@ impl KoopaGenerator for ast::Value {
           Ok(ctx.inst_load(res))
         }
       },
+      ast::Value::FuncCall {
+        ident,
+        func_r_params,
+      } => {
+        let callee = ctx.func_get(ident)?;
+        let args = func_r_params
+          .iter()
+          .map(|p| p.exp.generate(ctx))
+          .collect::<Result<Vec<_>>>()?;
+        Ok(ctx.inst_call(callee, args))
+      }
     }
   }
 }

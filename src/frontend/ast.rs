@@ -1,18 +1,31 @@
 #[derive(Debug)]
 pub struct CompUnit {
-  pub func_def: FuncDef,
+  pub comp_unit_items: Vec<CompUnitItem>,
+}
+
+#[derive(Debug)]
+pub enum CompUnitItem {
+  FuncDef(FuncDef),
 }
 
 #[derive(Debug)]
 pub struct FuncDef {
   pub func_type: FuncType,
+  pub func_f_params: Vec<FuncFParam>,
   pub ident: String,
   pub block: Block,
 }
 
 #[derive(Debug)]
 pub enum FuncType {
+  Void,
   Int,
+}
+
+#[derive(Debug)]
+pub struct FuncFParam {
+  pub b_type: BType,
+  pub ident: String,
 }
 
 #[derive(Debug)]
@@ -102,6 +115,15 @@ pub enum Value {
     operand: Box<Value>,
     operator: UnaryOperator,
   },
+  FuncCall {
+    ident: String,
+    func_r_params: Vec<FuncRParam>,
+  },
+}
+
+#[derive(Debug)]
+pub struct FuncRParam {
+  pub exp: Value,
 }
 
 #[derive(Debug)]

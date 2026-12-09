@@ -21,6 +21,7 @@ pub struct Context {
   basic_block: Option<ir::BasicBlock>,
   /// Stack of lexical scopes; index 0 is the global scope.
   sym_tabs: Vec<HashMap<String, Symbol>>,
+  funcs: HashMap<String, ir::Function>,
   if_stmt_cnt: u32,
   while_stmt_cnt: u32,
   loop_targets: Vec<LoopTarget>,
@@ -49,6 +50,7 @@ impl Context {
       function: None,
       basic_block: None,
       sym_tabs: vec![HashMap::new()],
+      funcs: HashMap::new(),
       if_stmt_cnt: 0,
       while_stmt_cnt: 0,
       loop_targets: vec![],
@@ -157,19 +159,41 @@ impl Context {
   pub fn func_enter(
     &mut self,
     name: &str,
-    params: Vec<ir::Type>,
+    params: Vec<(Option<String>, ir::Type)>,
     ret_ty: ir::Type,
-  ) -> ir::Function {
-    let func_data = ir::FunctionData::new(format!("@{name}"), params, ret_ty);
-    let func = self.program.new_func(func_data);
-    self.function = Some(func);
-    func
+  ) -> Result<ir::Function> {
+    match self.funcs.entry(name.to_string()) {
+      Entry::Occupied(_) => Err(Error::DuplicateSymbol(name.to_string()))?,
+      Entry::Vacant(e) => {
+        let func_data = ir::FunctionData::with_param_names(format!("@{name}"), params, ret_ty);
+        let func = self.program.new_func(func_data);
+        e.insert(func);
+        self.function = Some(func);
+        Ok(func)
+      }
+    }
   }
 
   /// Leaves the current function, clearing both active function and basic block cursors.
   pub fn func_exit(&mut self) {
     self.function = None;
     self.basic_block = None;
+  }
+
+  pub fn func_get(&self, name: &str) -> Result<ir::Function> {
+    self
+      .funcs
+      .get(name)
+      .ok_or_else(|| Error::UndefinedSymbol(name.to_string()))
+      .copied()
+  }
+
+  pub fn func_params(&self) -> Vec<ir::Value> {
+    self
+      .program
+      .func(self.function.expect("not in a function"))
+      .params()
+      .to_vec()
   }
 }
 
@@ -286,5 +310,10 @@ impl Context {
   pub fn inst_jump(&mut self, target: ir::BasicBlock) {
     let inst = self.dfg_mut().new_value().jump(target);
     self.layout_inst_terminate(inst);
+  }
+
+  pub fn inst_call(&mut self, callee: ir::Function, args: Vec<ir::Value>) -> ir::Value {
+    let inst = self.dfg_mut().new_value().call(callee, args);
+    self.layout_inst_push(inst)
   }
 }

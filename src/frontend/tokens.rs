@@ -22,6 +22,8 @@ pub enum LexicalError {
 pub enum Token {
   #[token("int")]
   KeywordInt,
+  #[token("void")]
+  KeywordVoid,
   #[token("return")]
   KeywordReturn,
   #[token("const")]
