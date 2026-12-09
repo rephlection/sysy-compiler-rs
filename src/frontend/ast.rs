@@ -55,7 +55,8 @@ pub struct ConstDecl {
 #[derive(Debug)]
 pub struct ConstDef {
   pub ident: String,
-  pub const_init_val: Value,
+  pub dims: Vec<Value>,
+  pub const_init_val: InitVal,
 }
 
 #[derive(Debug)]
@@ -67,7 +68,14 @@ pub struct VarDecl {
 #[derive(Debug)]
 pub struct VarDef {
   pub ident: String,
-  pub init_val: Option<Value>,
+  pub dims: Vec<Value>,
+  pub init_val: Option<InitVal>,
+}
+
+#[derive(Debug)]
+pub enum InitVal {
+  Exp(Value),
+  List(Vec<InitVal>),
 }
 
 #[derive(Debug)]
@@ -125,6 +133,7 @@ pub struct FuncRParam {
 #[derive(Debug)]
 pub struct LVal {
   pub ident: String,
+  pub indices: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

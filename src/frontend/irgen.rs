@@ -140,7 +140,13 @@ impl KoopaGenerator for ast::Decl {
       ast::Decl::ConstDecl(const_decl) => match const_decl.b_type {
         ast::VType::Int => {
           for const_def in &const_decl.const_defs {
-            let val = const_def.const_init_val.eval(ctx)?;
+            if !const_def.dims.is_empty() {
+              todo!("lv9 const array decl");
+            }
+            let val = match &const_def.const_init_val {
+              ast::InitVal::Exp(exp) => exp.eval(ctx)?,
+              ast::InitVal::List(_) => todo!("lv9 const array init list"),
+            };
             ctx.symbol_add(&const_def.ident, Symbol::Const(val))?;
           }
         }
@@ -149,22 +155,24 @@ impl KoopaGenerator for ast::Decl {
       ast::Decl::VarDecl(var_decl) => match var_decl.b_type {
         ast::VType::Int => {
           for var_def in &var_decl.var_defs {
+            if !var_def.dims.is_empty() {
+              todo!("lv9 var array decl");
+            }
             if ctx.is_global() {
               // Global variables require compile-time constant initializers (default 0).
-              let init = var_def
-                .init_val
-                .as_ref()
-                .map(|exp| exp.eval(ctx))
-                .transpose()?
-                .unwrap_or(0);
+              let init = match &var_def.init_val {
+                None => 0,
+                Some(ast::InitVal::Exp(exp)) => exp.eval(ctx)?,
+                Some(ast::InitVal::List(_)) => todo!("lv9 global array init list"),
+              };
               let global = ctx.global_alloc_i32(init, Some(format!("@{}", var_def.ident)));
               ctx.symbol_add(&var_def.ident, Symbol::Var(global))?;
             } else {
-              let init_val = var_def
-                .init_val
-                .as_ref()
-                .map(|exp| exp.generate(ctx))
-                .transpose()?;
+              let init_val = match &var_def.init_val {
+                None => None,
+                Some(ast::InitVal::Exp(exp)) => Some(exp.generate(ctx)?),
+                Some(ast::InitVal::List(_)) => todo!("lv9 local array init list"),
+              };
               let alloc = ctx.inst_alloc(Type::get_i32(), Some(format!("@{}", var_def.ident)));
               if let Some(val) = init_val {
                 ctx.inst_store(val, alloc);
@@ -187,6 +195,9 @@ impl KoopaGenerator for ast::Stmt {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Stmt::AssignStmt { l_val, exp } => {
+        if !l_val.indices.is_empty() {
+          todo!("lv9 array element assignment");
+        }
         let dest = match ctx
           .symbol_get(&l_val.ident)
           .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
@@ -288,13 +299,18 @@ impl ConstEval for ast::Value {
   fn eval(&self, ctx: &Context) -> Result<i32> {
     match self {
       ast::Value::ConstExp(val) => Ok(*val),
-      ast::Value::LVal(l_val) => match ctx
-        .symbol_get(&l_val.ident)
-        .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
-      {
-        Symbol::Const(val) => Ok(val),
-        Symbol::Var(_) => Err(Error::NonConstExpr),
-      },
+      ast::Value::LVal(l_val) => {
+        if !l_val.indices.is_empty() {
+          todo!("lv9 const array element eval");
+        }
+        match ctx
+          .symbol_get(&l_val.ident)
+          .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+        {
+          Symbol::Const(val) => Ok(val),
+          Symbol::Var(_) => Err(Error::NonConstExpr),
+        }
+      }
       ast::Value::UnaryExp { operand, operator } => {
         let val = operand.eval(ctx)?;
         Ok(match operator {
@@ -362,13 +378,18 @@ impl KoopaGenerator for ast::Value {
   fn generate(&self, ctx: &mut Context) -> Result<Self::T> {
     match self {
       ast::Value::ConstExp(val) => Ok(ctx.dfg_val_int(*val)),
-      ast::Value::LVal(l_val) => match ctx
-        .symbol_get(&l_val.ident)
-        .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
-      {
-        Symbol::Const(val) => Ok(ctx.dfg_val_int(val)),
-        Symbol::Var(alloc) => Ok(ctx.inst_load(alloc)),
-      },
+      ast::Value::LVal(l_val) => {
+        if !l_val.indices.is_empty() {
+          todo!("lv9 array element load");
+        }
+        match ctx
+          .symbol_get(&l_val.ident)
+          .ok_or_else(|| Error::UndefinedSymbol(l_val.ident.clone()))?
+        {
+          Symbol::Const(val) => Ok(ctx.dfg_val_int(val)),
+          Symbol::Var(alloc) => Ok(ctx.inst_load(alloc)),
+        }
+      }
       ast::Value::UnaryExp { operand, operator } => {
         let val = operand.generate(ctx)?;
         match operator {

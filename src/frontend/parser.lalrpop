@@ -102,15 +102,18 @@ VType: ast::VType = {
   "int" => ast::VType::Int,
 }
 
-/// ConstDef      ::= IDENT "=" ConstInitVal;
+/// ConstDef      ::= IDENT {"[" ConstExp "]"} "=" ConstInitVal;
 ConstDefs: Vec<ast::ConstDef> = Comma1<ConstDef>;
 ConstDef: ast::ConstDef = {
-  <ident: "IDENT"> "=" <const_init_val: ConstInitVal> => ast::ConstDef { <> },
+  <ident: "IDENT"> <dims: ("[" <ConstExp> "]")*> "=" <const_init_val: ConstInitVal> => {
+    ast::ConstDef { <> }
+  }
 }
 
-/// ConstInitVal  ::= ConstExp;
-ConstInitVal: ast::Value = {
-  <const_exp: ConstExp> => <>,
+/// ConstInitVal  ::= ConstExp | "{" [ConstInitVal {"," ConstInitVal}] "}";
+ConstInitVal: ast::InitVal = {
+  <const_exp: ConstExp> => ast::InitVal::Exp(const_exp),
+  "{" <list: Comma0<ConstInitVal>> "}" => ast::InitVal::List(list),
 }
 
 /// VarDecl       ::= BType VarDef {"," VarDef} ";";
@@ -118,15 +121,19 @@ VarDecl: ast::VarDecl = {
   <b_type: VType> <var_defs: VarDefs> ";" => ast::VarDecl { <> },
 }
 
-/// VarDef        ::= IDENT | IDENT "=" InitVal;
+/// VarDef        ::= IDENT {"[" ConstExp "]"}
+///                 | IDENT {"[" ConstExp "]"} "=" InitVal;
 VarDefs: Vec<ast::VarDef> = Comma1<VarDef>;
 VarDef: ast::VarDef = {
-  <ident: "IDENT"> <init_val: ("=" <InitVal>)?> => ast::VarDef { ident, init_val },
+  <ident: "IDENT"> <dims: ("[" <ConstExp> "]")*> <init_val: ("=" <InitVal>)?> => {
+    ast::VarDef { ident, dims, init_val }
+  }
 }
 
-/// InitVal       ::= Exp;
-InitVal: ast::Value = {
-  <exp: Exp> => <>,
+/// InitVal       ::= Exp | "{" [InitVal {"," InitVal}] "}";
+InitVal: ast::InitVal = {
+  <exp: Exp> => ast::InitVal::Exp(exp),
+  "{" <list: Comma0<InitVal>> "}" => ast::InitVal::List(list),
 }
 
 Stmt: ast::Stmt = {
@@ -325,9 +332,9 @@ PrimaryExp: ast::Value = {
   <num: Number> => ast::Value::ConstExp(<>),
 }
 
-/// LVal          ::= IDENT;
+/// LVal          ::= IDENT {"[" Exp "]"};
 LVal: ast::LVal = {
-  <ident: "IDENT"> => ast::LVal { <> },
+  <ident: "IDENT"> <indices: ("[" <Exp> "]")*> => ast::LVal { <> },
 }
 
 /// Number      ::= INT_CONST;
