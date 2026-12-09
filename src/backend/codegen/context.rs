@@ -2,7 +2,7 @@ use std::cmp::max;
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
-use koopa::ir::{self, ValueKind};
+use koopa::ir::{self, TypeKind, ValueKind};
 
 use super::reg::RVReg;
 
@@ -49,6 +49,18 @@ impl<'c> Context<'c> {
 
   pub fn func_data(&self) -> &'c ir::FunctionData {
     self.func_data.expect("not in a function")
+  }
+
+  pub fn val_type(&self, val: ir::Value) -> ir::Type {
+    if val.is_global() {
+      self.program.borrow_value(val).ty().clone()
+    } else {
+      self.func_data().dfg().value(val).ty().clone()
+    }
+  }
+
+  pub fn is_local_alloc(&self, val: ir::Value) -> bool {
+    !val.is_global() && matches!(self.func_data().dfg().value(val).kind(), ValueKind::Alloc(_))
   }
 }
 
@@ -113,8 +125,9 @@ impl<'c> Context<'c> {
 // ============================================================================
 
 impl<'c> Context<'c> {
-  /// Scans all instructions in the current function and assigns 4-byte stack slots
-  /// to every instruction that produces a non-unit value, aligning frame size to 16 bytes.
+  /// Scans all instructions in the current function and assigns stack slots to
+  /// every non-unit instruction (pointee size for `alloc`, 4 bytes for scalars/pointers),
+  /// aligning total frame size to 16 bytes.
   pub fn stack_alloc_frame(&mut self) {
     let func_data = self.func_data();
 
@@ -139,9 +152,14 @@ impl<'c> Context<'c> {
         let inst_data = func_data.dfg().value(inst);
         if !inst_data.ty().is_unit() {
           self.stack.insert(inst, offset);
-          // 4 bytes suffices for i32 and pointers through Lv8; in Lv9 `ValueKind::Alloc`
-          // of arrays must allocate the pointee size (`TypeKind::Pointer(inner) => inner.size()`).
-          offset += 4;
+          let size = match inst_data.kind() {
+            ValueKind::Alloc(_) => match inst_data.ty().kind() {
+              TypeKind::Pointer(inner) => inner.size() as i32,
+              other => unreachable!("alloc must have pointer type, got {other}"),
+            },
+            _ => 4,
+          };
+          offset += size;
         }
       }
     }
@@ -277,7 +295,7 @@ impl<'c> Context<'c> {
 // ============================================================================
 
 impl<'c> Context<'c> {
-  /// Emits `.globl`, label, and `.word`/`.zero` initializer for a `GlobalAlloc`.
+  /// Emits `.globl`, label, and `.word`/`.zero` initializer data for a `GlobalAlloc`.
   pub fn emit_global_alloc(&mut self, global: ir::Value) {
     let (name, init) = {
       let data = self.program.borrow_value(global);
@@ -296,13 +314,49 @@ impl<'c> Context<'c> {
 
     self.asm_directive_globl(&name);
     self.asm_label(&name);
+    self.emit_global_init(init);
+  }
 
-    let init_data = self.program.borrow_value(init);
-    match init_data.kind() {
-      ValueKind::Integer(int) => writeln!(self.out, "\t.word {}", int.value()).unwrap(),
-      ValueKind::ZeroInit(_) => writeln!(self.out, "\t.zero {}", init_data.ty().size()).unwrap(),
-      ValueKind::Aggregate(_) => todo!("lv9 aggregate global init"),
-      other => unreachable!("unexpected global initializer: {other:?}"),
+  fn emit_global_init(&mut self, init: ir::Value) {
+    enum InitKind {
+      Int(i32),
+      Zero(usize),
+      Agg(Vec<ir::Value>),
+    }
+
+    let kind = {
+      let data = self.program.borrow_value(init);
+      match data.kind() {
+        ValueKind::Integer(int) => InitKind::Int(int.value()),
+        ValueKind::ZeroInit(_) => InitKind::Zero(data.ty().size()),
+        ValueKind::Aggregate(agg) => InitKind::Agg(agg.elems().to_vec()),
+        other => unreachable!("unexpected global initializer: {other:?}"),
+      }
+    };
+
+    match kind {
+      InitKind::Int(val) => self.asm_word(val),
+      InitKind::Zero(bytes) => self.asm_zero(bytes),
+      InitKind::Agg(elems) => {
+        for elem in elems {
+          self.emit_global_init(elem);
+        }
+      }
+    }
+  }
+
+  /// Loads the address represented by a pointer `Value` into `rd`:
+  /// - global symbol: `la rd, name`
+  /// - local `alloc`: `sp + slot` (the slot holds the object itself)
+  /// - computed/loaded pointer (`getelemptr`, `getptr`, `load`, etc.): loads the pointer from its slot
+  pub fn emit_addr_of(&mut self, ptr: ir::Value, rd: RVReg) {
+    if ptr.is_global() {
+      self.emit_la_global(rd, ptr);
+    } else if self.is_local_alloc(ptr) {
+      let slot = self.stack_slot(ptr).expect("alloc has no stack slot");
+      self.asm_addi(rd, RVReg::StackPtr, slot);
+    } else {
+      self.emit_load_val(ptr, rd);
     }
   }
 

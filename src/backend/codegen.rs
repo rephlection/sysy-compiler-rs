@@ -1,4 +1,4 @@
-use koopa::ir::{self, ValueKind};
+use koopa::ir::{self, TypeKind, ValueKind};
 
 use context::Context;
 use reg::RVReg;
@@ -76,32 +76,61 @@ impl RiscvGenerator for ir::Value {
       }
       ValueKind::Alloc(_) => {}
       ValueKind::Load(load) => {
-        if load.src().is_global() {
-          ctx.emit_la_global(RVReg::Tmp1, load.src());
-          ctx.asm_lw(RVReg::Tmp0, 0, RVReg::Tmp1);
-        } else {
+        if ctx.is_local_alloc(load.src()) {
           let src = ctx
             .stack_slot(load.src())
             .expect("load src has no stack slot");
           ctx.asm_lw_sp(RVReg::Tmp0, src);
+        } else {
+          ctx.emit_addr_of(load.src(), RVReg::Tmp1);
+          ctx.asm_lw(RVReg::Tmp0, 0, RVReg::Tmp1);
         }
         let dest = ctx.stack_slot(*self).expect("load dest has no stack slot");
         ctx.asm_sw_sp(RVReg::Tmp0, dest);
       }
       ValueKind::Store(store) => {
         ctx.emit_load_val(store.value(), RVReg::Tmp0);
-        if store.dest().is_global() {
-          ctx.emit_la_global(RVReg::Tmp1, store.dest());
-          ctx.asm_sw(RVReg::Tmp0, 0, RVReg::Tmp1);
-        } else {
+        if ctx.is_local_alloc(store.dest()) {
           let dest = ctx
             .stack_slot(store.dest())
             .expect("store dest has no stack slot");
           ctx.asm_sw_sp(RVReg::Tmp0, dest);
+        } else {
+          ctx.emit_addr_of(store.dest(), RVReg::Tmp1);
+          ctx.asm_sw(RVReg::Tmp0, 0, RVReg::Tmp1);
         }
       }
-      ValueKind::GetPtr(_) => todo!("lv9 getptr"),
-      ValueKind::GetElemPtr(_) => todo!("lv9 getelemptr"),
+      ValueKind::GetPtr(gp) => {
+        ctx.emit_addr_of(gp.src(), RVReg::Tmp0);
+        ctx.emit_load_val(gp.index(), RVReg::Tmp1);
+        let stride = match ctx.val_type(gp.src()).kind() {
+          TypeKind::Pointer(base) => base.size() as i32,
+          other => unreachable!("getptr src must be pointer, got {other}"),
+        };
+        ctx.asm_li(RVReg::Tmp2, stride);
+        ctx.asm_reg("mul", RVReg::Tmp1, RVReg::Tmp1, RVReg::Tmp2);
+        ctx.asm_reg("add", RVReg::Tmp0, RVReg::Tmp0, RVReg::Tmp1);
+        let dest = ctx.stack_slot(*self).expect("getptr dest has no stack slot");
+        ctx.asm_sw_sp(RVReg::Tmp0, dest);
+      }
+      ValueKind::GetElemPtr(gep) => {
+        ctx.emit_addr_of(gep.src(), RVReg::Tmp0);
+        ctx.emit_load_val(gep.index(), RVReg::Tmp1);
+        let stride = match ctx.val_type(gep.src()).kind() {
+          TypeKind::Pointer(inner) => match inner.kind() {
+            TypeKind::Array(base, _) => base.size() as i32,
+            other => unreachable!("getelemptr src must point to array, got {other}"),
+          },
+          other => unreachable!("getelemptr src must be pointer, got {other}"),
+        };
+        ctx.asm_li(RVReg::Tmp2, stride);
+        ctx.asm_reg("mul", RVReg::Tmp1, RVReg::Tmp1, RVReg::Tmp2);
+        ctx.asm_reg("add", RVReg::Tmp0, RVReg::Tmp0, RVReg::Tmp1);
+        let dest = ctx
+          .stack_slot(*self)
+          .expect("getelemptr dest has no stack slot");
+        ctx.asm_sw_sp(RVReg::Tmp0, dest);
+      }
       ValueKind::Binary(binary) => {
         ctx.emit_load_val(binary.lhs(), RVReg::Tmp0);
         ctx.emit_load_val(binary.rhs(), RVReg::Tmp1);
