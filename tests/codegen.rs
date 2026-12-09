@@ -145,3 +145,45 @@ fn codegen_large_stack_frame_stays_within_imm12_range() {
     }
   }
 }
+
+#[test]
+fn codegen_lv8_calling_convention_ra_and_stack_args() {
+  let asm = compile_and_verify_riscv(
+    r#"
+    int leaf(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9) {
+      return a8 + a9;
+    }
+    int main() {
+      return leaf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    }
+    "#,
+  );
+
+  // `main` is non-leaf -> must save and restore `ra` around `call leaf`.
+  assert!(asm.contains("\tcall\tleaf\n"), "missing call leaf:\n{asm}");
+  assert!(asm.contains("\tsw\tra, "), "missing ra save in main:\n{asm}");
+  assert!(asm.contains("\tlw\tra, "), "missing ra restore in main:\n{asm}");
+  // 9th and 10th args go to 0(sp) and 4(sp) in caller.
+  assert!(asm.contains("\tsw\tt0, 0(sp)\n"), "missing 9th arg spill:\n{asm}");
+  assert!(asm.contains("\tsw\tt0, 4(sp)\n"), "missing 10th arg spill:\n{asm}");
+}
+
+#[test]
+fn codegen_lv8_globals_emit_data_section_and_la() {
+  let asm = compile_and_verify_riscv(
+    r#"
+    int g_zero;
+    int g_val = 42;
+    int main() {
+      g_zero = g_val + 1;
+      return g_zero;
+    }
+    "#,
+  );
+
+  assert!(asm.contains("\t.data\n"), "missing .data section:\n{asm}");
+  assert!(asm.contains("g_zero:\n\t.zero 4\n"), "missing zeroinit global:\n{asm}");
+  assert!(asm.contains("g_val:\n\t.word 42\n"), "missing word global:\n{asm}");
+  assert!(asm.contains("\tla\tt1, g_val\n"), "missing la g_val:\n{asm}");
+  assert!(asm.contains("\tla\tt1, g_zero\n"), "missing la g_zero:\n{asm}");
+}

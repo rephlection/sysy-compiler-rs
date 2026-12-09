@@ -26,7 +26,9 @@ cargo run --locked -- -debug <input.c> -o /dev/null
 
 - **Lv1 – Lv5**: verified (Koopa & RISC-V `autotest` passing)
 - **Lv6 (`if-else`, `&&` / `||` short-circuiting)**: verified (Koopa 8/8, RISC-V 8/8)
-- **Lv7+**: planned
+- **Lv7 (`while`, `break`, `continue`)**: verified (Koopa 12/12, RISC-V 12/12)
+- **Lv8 (functions, SysY runtime lib decls, global variables)**: verified (Koopa 12/12, RISC-V 12/12)
+- **Lv9 (arrays)**: in progress
 
 ---
 
@@ -52,7 +54,9 @@ Every frontend semantic test passes through three automatic checks:
 | `tests/lv1_lv3.rs` | Lexing, parsing, expressions | Dec/oct/hex literals, line & block comments, unary ops (`+`/`-`/`!`), arithmetic & precedence, signed truncation & `INT_MIN`, comparisons |
 | `tests/lv4_lv5.rs` | Constants, vars, scopes, errors | `const` eval (incl. const short-circuit `1 \|\| (1 / 0)`), `var` init/assign, nested block shadowing, early `return` + dead code, negative errors (`UndefinedSymbol`, `DuplicateSymbol`, `AssignToConst`, `NonConstExpr`, `DivByZero`, `Parse`) |
 | `tests/lv6.rs` | Control flow & short-circuiting | `if` / `if-else` / `else if`, dangling `else` binding, multi-return & unreachable merge blocks, runtime `&&`/`\|\|` guarding `div 0`/`mod 0`, `0`/`1` normalization, nested short-circuiting |
-| `tests/codegen.rs` | Decoupled RV32IM backend checks | Zero-stack-frame omission of `addi sp, sp, 0`, per-return epilogue emission, unique & defined `.L_bb_*` branch/jump labels, large stack frames (`> 2048` bytes) staying within signed 12-bit immediates |
+| `tests/lv7.rs` | Loops & jump targets | `while` loops, zero-iteration loops, `break` / `continue` with dead code, nested loops + short-circuit condition, `while` dangling `else`, `BreakOutsideLoop` / `ContinueOutsideLoop` errors |
+| `tests/lv8.rs` | Functions, lib decls & globals | `void` / `int` functions, recursion (`fib`), mutable & >8 params, global vars/consts & shadowing, side-effect short-circuiting, SysY lib `decl` round-trip, `InvalidVoidType` / `NonConstExpr` / param-redef errors |
+| `tests/codegen.rs` | Decoupled RV32IM backend checks | Zero-stack-frame omission of `addi sp, sp, 0`, per-return epilogue emission, unique & defined `.L_bb_*` branch/jump labels, large stack frames (`> 2048` bytes), `ra` save/restore & stack args (>8), `.data` + `la` global addressing |
 
 #### Running Native Tests
 
@@ -67,8 +71,6 @@ cargo test --locked --test codegen
 
 #### Extending for Upcoming Levels
 
-- **Lv7 (`while`, `break`, `continue`)**: add `tests/lv7.rs`. The existing `eval_koopa` interpreter already supports all instructions needed for loops (`br`, `jump`, `alloc`/`load`/`store`) and enforces a step cap to catch infinite-loop bugs.
-- **Lv8 (functions & globals)**: extend `eval_koopa` with `Call`, `FuncArgRef`, and `GlobalAlloc` / `ZeroInit`, and add `tests/lv8.rs` plus caller/callee-saved ABI checks in `tests/codegen.rs`.
 - **Lv9 (arrays & pointers)**: extend `eval_koopa` with contiguous memory blocks + `GetElemPtr` / `GetPtr` / `Aggregate`, and add `tests/lv9.rs`.
 
 ### Tier 2: End-to-End Course `autotest` (Docker)

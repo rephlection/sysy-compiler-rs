@@ -47,30 +47,58 @@ pub fn koopa_text_to_riscv(ir_text: &str) -> String {
   backend_riscv(&program)
 }
 
-/// Lightweight Koopa IR interpreter covering Lv1-Lv7 instructions.
-/// Panics on division/modulo by zero, uninitialized local loads, missing terminators,
-/// or exceeding `MAX_STEPS`.
+/// Lightweight Koopa IR interpreter covering Lv1-Lv8 instructions (scalars, control flow,
+/// functions/recursion, and global variables). Panics on division/modulo by zero,
+/// uninitialized local loads, missing terminators, or exceeding `MAX_STEPS`.
 pub fn eval_koopa(program: &ir::Program) -> i32 {
+  let mut globals: HashMap<ir::Value, i32> = HashMap::new();
+  for &g in program.inst_layout() {
+    let data = program.borrow_value(g);
+    let init = match data.kind() {
+      ValueKind::GlobalAlloc(alloc) => alloc.init(),
+      other => panic!("unexpected global instruction: {other:?}"),
+    };
+    let init_data = program.borrow_value(init);
+    let val = match init_data.kind() {
+      ValueKind::Integer(int) => int.value(),
+      ValueKind::ZeroInit(_) => 0,
+      other => panic!("unsupported global initializer in test interpreter: {other:?}"),
+    };
+    globals.insert(g, val);
+  }
+
   let main_func = program
     .func_layout()
     .iter()
     .copied()
     .find(|&f| program.func(f).name() == "@main")
     .expect("program has no @main function");
-  let func_data = program.func(main_func);
+
+  let mut steps = 0usize;
+  exec_func(program, main_func, &[], &mut globals, &mut steps).unwrap_or(0)
+}
+
+fn exec_func(
+  program: &ir::Program,
+  func: ir::Function,
+  args: &[i32],
+  globals: &mut HashMap<ir::Value, i32>,
+  steps: &mut usize,
+) -> Option<i32> {
+  let func_data = program.func(func);
   let dfg = func_data.dfg();
 
   let mut cur_bb = func_data
     .layout()
     .entry_bb()
-    .expect("@main has no entry basic block");
+    .unwrap_or_else(|| panic!("called declared-only function {}", func_data.name()));
   let mut values: HashMap<ir::Value, i32> = HashMap::new();
-  let mut memory: HashMap<ir::Value, Option<i32>> = HashMap::new();
-  let mut steps = 0usize;
+  let mut locals: HashMap<ir::Value, Option<i32>> = HashMap::new();
 
   let resolve = |values: &HashMap<ir::Value, i32>, val: ir::Value| -> i32 {
     match dfg.value(val).kind() {
       ValueKind::Integer(int) => int.value(),
+      ValueKind::FuncArgRef(arg) => args[arg.index()],
       _ => *values
         .get(&val)
         .unwrap_or_else(|| panic!("operand {val:?} has not been evaluated")),
@@ -87,29 +115,41 @@ pub fn eval_koopa(program: &ir::Program) -> i32 {
     let mut next_bb: Option<ir::BasicBlock> = None;
 
     for (&inst, _) in bb_node.insts() {
-      steps += 1;
+      *steps += 1;
       assert!(
-        steps <= MAX_STEPS,
+        *steps <= MAX_STEPS,
         "Koopa interpreter exceeded {MAX_STEPS} steps (possible infinite loop)"
       );
 
-      match dfg.value(inst).kind() {
+      let inst_data = dfg.value(inst);
+      match inst_data.kind() {
         ValueKind::Alloc(_) => {
-          memory.entry(inst).or_insert(None);
+          locals.entry(inst).or_insert(None);
         }
         ValueKind::Load(load) => {
-          let val = memory
-            .get(&load.src())
-            .expect("load from unallocated slot")
-            .expect("load from uninitialized local variable");
+          let val = if load.src().is_global() {
+            *globals.get(&load.src()).expect("load from unknown global")
+          } else {
+            locals
+              .get(&load.src())
+              .expect("load from unallocated slot")
+              .expect("load from uninitialized local variable")
+          };
           values.insert(inst, val);
         }
         ValueKind::Store(store) => {
           let val = resolve(&values, store.value());
-          let slot = memory
-            .get_mut(&store.dest())
-            .expect("store to unallocated slot");
-          *slot = Some(val);
+          if store.dest().is_global() {
+            let slot = globals
+              .get_mut(&store.dest())
+              .expect("store to unknown global");
+            *slot = val;
+          } else {
+            let slot = locals
+              .get_mut(&store.dest())
+              .expect("store to unallocated slot");
+            *slot = Some(val);
+          }
         }
         ValueKind::Binary(bin) => {
           let lhs = resolve(&values, bin.lhs());
@@ -154,8 +194,15 @@ pub fn eval_koopa(program: &ir::Program) -> i32 {
           next_bb = Some(jmp.target());
           break;
         }
+        ValueKind::Call(call) => {
+          let call_args: Vec<i32> = call.args().iter().map(|&a| resolve(&values, a)).collect();
+          let ret = exec_func(program, call.callee(), &call_args, globals, steps);
+          if !inst_data.ty().is_unit() {
+            values.insert(inst, ret.expect("non-void function returned without value"));
+          }
+        }
         ValueKind::Return(ret) => {
-          return ret.value().map_or(0, |v| resolve(&values, v));
+          return ret.value().map(|v| resolve(&values, v));
         }
         other => panic!("unsupported Koopa instruction in test interpreter: {other:?}"),
       }
