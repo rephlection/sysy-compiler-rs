@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use koopa::front::Driver;
-use koopa::ir::{self, BinaryOp, ValueKind};
+use koopa::ir::{self, BinaryOp, Type, TypeKind, ValueKind};
 use sysy_compiler_rs::{Error, backend_riscv, frontend_koopa, koopa_to_text};
 
 const MAX_STEPS: usize = 100_000;
@@ -47,24 +47,22 @@ pub fn koopa_text_to_riscv(ir_text: &str) -> String {
   backend_riscv(&program)
 }
 
-/// Lightweight Koopa IR interpreter covering Lv1-Lv8 instructions (scalars, control flow,
-/// functions/recursion, and global variables). Panics on division/modulo by zero,
-/// uninitialized local loads, missing terminators, or exceeding `MAX_STEPS`.
+/// Lightweight Koopa IR interpreter covering Lv1-Lv9 instructions (scalars, control flow,
+/// functions/recursion, global variables, arrays, and pointers). Panics on division/modulo by
+/// zero, uninitialized memory loads, missing terminators, or exceeding `MAX_STEPS`.
 pub fn eval_koopa(program: &ir::Program) -> i32 {
+  Type::set_ptr_size(4);
+
+  let mut mem: Vec<Option<i32>> = Vec::new();
   let mut globals: HashMap<ir::Value, i32> = HashMap::new();
   for &g in program.inst_layout() {
-    let data = program.borrow_value(g);
-    let init = match data.kind() {
+    let init = match program.borrow_value(g).kind() {
       ValueKind::GlobalAlloc(alloc) => alloc.init(),
       other => panic!("unexpected global instruction: {other:?}"),
     };
-    let init_data = program.borrow_value(init);
-    let val = match init_data.kind() {
-      ValueKind::Integer(int) => int.value(),
-      ValueKind::ZeroInit(_) => 0,
-      other => panic!("unsupported global initializer in test interpreter: {other:?}"),
-    };
-    globals.insert(g, val);
+    let base = (mem.len() * 4) as i32;
+    init_global_mem(program, init, &mut mem);
+    globals.insert(g, base);
   }
 
   let main_func = program
@@ -75,14 +73,34 @@ pub fn eval_koopa(program: &ir::Program) -> i32 {
     .expect("program has no @main function");
 
   let mut steps = 0usize;
-  exec_func(program, main_func, &[], &mut globals, &mut steps).unwrap_or(0)
+  exec_func(program, main_func, &[], &globals, &mut mem, &mut steps).unwrap_or(0)
+}
+
+fn init_global_mem(program: &ir::Program, init: ir::Value, mem: &mut Vec<Option<i32>>) {
+  let data = program.borrow_value(init);
+  match data.kind() {
+    ValueKind::Integer(int) => mem.push(Some(int.value())),
+    ValueKind::ZeroInit(_) => {
+      let words = data.ty().size() / 4;
+      mem.extend(std::iter::repeat(Some(0)).take(words));
+    }
+    ValueKind::Aggregate(agg) => {
+      let elems = agg.elems().to_vec();
+      drop(data);
+      for elem in elems {
+        init_global_mem(program, elem, mem);
+      }
+    }
+    other => panic!("unsupported global initializer in test interpreter: {other:?}"),
+  }
 }
 
 fn exec_func(
   program: &ir::Program,
   func: ir::Function,
   args: &[i32],
-  globals: &mut HashMap<ir::Value, i32>,
+  globals: &HashMap<ir::Value, i32>,
+  mem: &mut Vec<Option<i32>>,
   steps: &mut usize,
 ) -> Option<i32> {
   let func_data = program.func(func);
@@ -93,9 +111,19 @@ fn exec_func(
     .entry_bb()
     .unwrap_or_else(|| panic!("called declared-only function {}", func_data.name()));
   let mut values: HashMap<ir::Value, i32> = HashMap::new();
-  let mut locals: HashMap<ir::Value, Option<i32>> = HashMap::new();
+
+  let val_type = |val: ir::Value| -> Type {
+    if val.is_global() {
+      program.borrow_value(val).ty().clone()
+    } else {
+      dfg.value(val).ty().clone()
+    }
+  };
 
   let resolve = |values: &HashMap<ir::Value, i32>, val: ir::Value| -> i32 {
+    if val.is_global() {
+      return *globals.get(&val).expect("reference to unknown global");
+    }
     match dfg.value(val).kind() {
       ValueKind::Integer(int) => int.value(),
       ValueKind::FuncArgRef(arg) => args[arg.index()],
@@ -124,32 +152,48 @@ fn exec_func(
       let inst_data = dfg.value(inst);
       match inst_data.kind() {
         ValueKind::Alloc(_) => {
-          locals.entry(inst).or_insert(None);
+          values.entry(inst).or_insert_with(|| {
+            let words = match inst_data.ty().kind() {
+              TypeKind::Pointer(inner) => inner.size() / 4,
+              other => panic!("alloc must have pointer type, got {other}"),
+            };
+            let base = (mem.len() * 4) as i32;
+            mem.extend(std::iter::repeat(None).take(words));
+            base
+          });
         }
         ValueKind::Load(load) => {
-          let val = if load.src().is_global() {
-            *globals.get(&load.src()).expect("load from unknown global")
-          } else {
-            locals
-              .get(&load.src())
-              .expect("load from unallocated slot")
-              .expect("load from uninitialized local variable")
-          };
+          let addr = resolve(&values, load.src()) as usize;
+          assert!(addr % 4 == 0, "unaligned load address {addr}");
+          let val = mem[addr / 4].expect("load from uninitialized memory");
           values.insert(inst, val);
         }
         ValueKind::Store(store) => {
           let val = resolve(&values, store.value());
-          if store.dest().is_global() {
-            let slot = globals
-              .get_mut(&store.dest())
-              .expect("store to unknown global");
-            *slot = val;
-          } else {
-            let slot = locals
-              .get_mut(&store.dest())
-              .expect("store to unallocated slot");
-            *slot = Some(val);
-          }
+          let addr = resolve(&values, store.dest()) as usize;
+          assert!(addr % 4 == 0, "unaligned store address {addr}");
+          mem[addr / 4] = Some(val);
+        }
+        ValueKind::GetPtr(gp) => {
+          let base = resolve(&values, gp.src());
+          let idx = resolve(&values, gp.index());
+          let stride = match val_type(gp.src()).kind() {
+            TypeKind::Pointer(elem) => elem.size() as i32,
+            other => panic!("getptr src must be pointer, got {other}"),
+          };
+          values.insert(inst, base + idx * stride);
+        }
+        ValueKind::GetElemPtr(gep) => {
+          let base = resolve(&values, gep.src());
+          let idx = resolve(&values, gep.index());
+          let stride = match val_type(gep.src()).kind() {
+            TypeKind::Pointer(inner) => match inner.kind() {
+              TypeKind::Array(elem, _) => elem.size() as i32,
+              other => panic!("getelemptr src must point to array, got {other}"),
+            },
+            other => panic!("getelemptr src must be pointer, got {other}"),
+          };
+          values.insert(inst, base + idx * stride);
         }
         ValueKind::Binary(bin) => {
           let lhs = resolve(&values, bin.lhs());
@@ -196,7 +240,7 @@ fn exec_func(
         }
         ValueKind::Call(call) => {
           let call_args: Vec<i32> = call.args().iter().map(|&a| resolve(&values, a)).collect();
-          let ret = exec_func(program, call.callee(), &call_args, globals, steps);
+          let ret = exec_func(program, call.callee(), &call_args, globals, mem, steps);
           if !inst_data.ty().is_unit() {
             values.insert(inst, ret.expect("non-void function returned without value"));
           }

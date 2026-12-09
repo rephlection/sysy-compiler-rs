@@ -187,3 +187,29 @@ fn codegen_lv8_globals_emit_data_section_and_la() {
   assert!(asm.contains("\tla\tt1, g_val\n"), "missing la g_val:\n{asm}");
   assert!(asm.contains("\tla\tt1, g_zero\n"), "missing la g_zero:\n{asm}");
 }
+
+#[test]
+fn codegen_lv9_global_aggregate_and_array_param_strides() {
+  let asm = compile_and_verify_riscv(
+    r#"
+    int g[2][3] = {{1, 2}, {}};
+
+    int read_2d(int m[][3], int i, int j) {
+      return m[i][j];
+    }
+
+    int main() {
+      return read_2d(g, 0, 1);
+    }
+    "#,
+  );
+
+  // Global aggregate emits `.word 1`, `.word 2`, `.word 0`, `.zero 12`.
+  assert!(
+    asm.contains("g:\n\t.word 1\n\t.word 2\n\t.word 0\n\t.zero 12\n"),
+    "unexpected global aggregate layout:\n{asm}"
+  );
+  // `getptr` on `*[i32, 3]` uses stride 12; `getelemptr` on `[i32, 3]` uses stride 4.
+  assert!(asm.contains("\tli\tt2, 12\n"), "missing row stride 12:\n{asm}");
+  assert!(asm.contains("\tli\tt2, 4\n"), "missing elem stride 4:\n{asm}");
+}

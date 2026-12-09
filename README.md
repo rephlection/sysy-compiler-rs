@@ -28,7 +28,7 @@ cargo run --locked -- -debug <input.c> -o /dev/null
 - **Lv6 (`if-else`, `&&` / `||` short-circuiting)**: verified (Koopa 8/8, RISC-V 8/8)
 - **Lv7 (`while`, `break`, `continue`)**: verified (Koopa 12/12, RISC-V 12/12)
 - **Lv8 (functions, SysY runtime lib decls, global variables)**: verified (Koopa 12/12, RISC-V 12/12)
-- **Lv9 (arrays)**: in progress
+- **Lv9 (1D/multi-dim arrays & array parameters)**: verified (Koopa 22/22, RISC-V 22/22)
 
 ---
 
@@ -56,7 +56,8 @@ Every frontend semantic test passes through three automatic checks:
 | `tests/lv6.rs` | Control flow & short-circuiting | `if` / `if-else` / `else if`, dangling `else` binding, multi-return & unreachable merge blocks, runtime `&&`/`\|\|` guarding `div 0`/`mod 0`, `0`/`1` normalization, nested short-circuiting |
 | `tests/lv7.rs` | Loops & jump targets | `while` loops, zero-iteration loops, `break` / `continue` with dead code, nested loops + short-circuit condition, `while` dangling `else`, `BreakOutsideLoop` / `ContinueOutsideLoop` errors |
 | `tests/lv8.rs` | Functions, lib decls & globals | `void` / `int` functions, recursion (`fib`), mutable & >8 params, global vars/consts & shadowing, side-effect short-circuiting, SysY lib `decl` round-trip, `InvalidVoidType` / `NonConstExpr` / param-redef errors |
-| `tests/codegen.rs` | Decoupled RV32IM backend checks | Zero-stack-frame omission of `addi sp, sp, 0`, per-return epilogue emission, unique & defined `.L_bb_*` branch/jump labels, large stack frames (`> 2048` bytes), `ra` save/restore & stack args (>8), `.data` + `la` global addressing |
+| `tests/lv9.rs` | Arrays & array parameters | 1D/multi-dim global & local `const`/`var` arrays, brace alignment & zero-padding, 1D/multi-dim array parameters (`getptr`/`getelemptr`), mutation & forwarding, runtime lib decay, `InvalidArrayDim` / `InvalidInitVal` / `AssignToConst` errors |
+| `tests/codegen.rs` | Decoupled RV32IM backend checks | Zero-stack-frame omission of `addi sp, sp, 0`, per-return epilogue emission, unique & defined `.L_bb_*` branch/jump labels, large stack frames (`> 2048` bytes), `ra` save/restore & stack args (>8), `.data` + `la` global addressing, aggregate `.word`/`.zero` & array stride lowering |
 
 #### Running Native Tests
 
@@ -71,7 +72,7 @@ cargo test --locked --test codegen
 
 #### Extending for Upcoming Levels
 
-- **Lv9 (arrays & pointers)**: extend `eval_koopa` with contiguous memory blocks + `GetElemPtr` / `GetPtr` / `Aggregate`, and add `tests/lv9.rs`.
+- All SysY course levels (Lv1–Lv9) are covered by Tier 1 and Tier 2 suites.
 
 ### Tier 2: End-to-End Course `autotest` (Docker)
 
